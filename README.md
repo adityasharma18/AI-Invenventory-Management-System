@@ -208,27 +208,4 @@ npm run build
 
 ---
 
-## 📋 API Endpoints
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/auth/login` | Login with JWT |
-| POST | `/auth/forgot-password` | Send OTP |
-| POST | `/auth/verify-otp` | Verify OTP |
-| POST | `/auth/reset-password` | Reset password |
-| GET | `/products/` | Get all products |
-| POST | `/products/` | Create product |
-| GET | `/analytics/` | Full analytics |
-| GET | `/forecast/{id}` | Product forecast |
-| GET | `/notifications/` | Get alerts |
-| GET | `/ai/ask?question=` | AI assistant |
-
-
-
-## 📄 License
-
-MIT License — feel free to use and modify.
-
----
-
-<p align="center">Made with ❤️ using React + FastAPI</p>

@@ -1,6 +1,5 @@
 import pandas as pd
 import numpy as np
-from statsmodels.tsa.arima.model import ARIMA
 
 
 def demand_forecast(sales_data: list[int | float], horizon: int = 3) -> dict:
@@ -42,6 +41,9 @@ def demand_forecast(sales_data: list[int | float], horizon: int = 3) -> dict:
             }
 
         # ── PHASE 3: ARIMA Model (4+ data points) ──
+        # Imported here so the API still starts if statsmodels can't load
+        from statsmodels.tsa.arima.model import ARIMA
+
         # auto-select ARIMA order based on data length
         p, d, q = 2, 1, 2
         if len(series) < 8:

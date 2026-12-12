@@ -79,7 +79,7 @@
 ## 📁 Project Structure
 
 ```
-ai-inventory-system/
+AI-Invenventory-Management-System/
 ├── frontend/
 │   ├── src/
 │   │   ├── components/     # Layout, Header, Sidebar, ProtectedRoute
@@ -105,9 +105,11 @@ ai-inventory-system/
 ## 🚀 Getting Started
 
 ### Prerequisites
-- Python 3.10+
+- Python 3.10 – 3.13
 - Node.js 18+
 - Git
+
+The app runs as two servers: the **backend** (FastAPI, port `8001`) and the **frontend** (React + Vite, port `5173`). Use one terminal for each.
 
 ---
 
@@ -115,30 +117,39 @@ ai-inventory-system/
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/your-username/ai-inventory-system.git
-cd ai-inventory-system/backend
+git clone https://github.com/adityasharma18/AI-Invenventory-Management-System.git
+cd AI-Invenventory-Management-System/backend
 
-# 2. Install dependencies
-pip install fastapi uvicorn sqlalchemy pydantic bcrypt PyJWT
-pip install pandas numpy statsmodels
+# 2. Create a virtual environment
+python -m venv .venv
+# Windows:      .venv\Scripts\activate
+# macOS/Linux:  source .venv/bin/activate
 
-# 3. Create .env file
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Create your .env from the template
+cp .env.example .env        # Windows: copy .env.example .env
 ```
 
-Create `backend/.env`:
+Fill in `backend/.env`:
 ```env
-JWT_SECRET=your-secret-key-here
-SENDER_EMAIL=your-gmail@gmail.com
-SENDER_PASSWORD=your-16-digit-app-password
+DATABASE_URL=sqlite:///./inventory.db   # local SQLite file (created automatically)
+JWT_SECRET=any-long-random-string       # signs login tokens
 APP_NAME=AI Inventory System
-FRONTEND_URL=http://localhost:5173
+SENDER_EMAIL=your-gmail@gmail.com       # only needed for "Forgot password" emails
+SENDER_PASSWORD=your-16-digit-app-password
+SMTP_SERVER=smtp.gmail.com
+SMTP_PORT=587
 ```
+
+> `SENDER_PASSWORD` is a [Gmail App Password](https://myaccount.google.com/apppasswords), not your normal Gmail password. Without these two values the app still works; only the forgot-password OTP email won't send.
 
 ```bash
-# 4. Run migration (first time only)
+# 5. Run migration (first time only)
 python migrate.py
 
-# 5. Start server
+# 6. Start the server
 python -m uvicorn app.main:app --reload --port 8001
 ```
 
@@ -148,22 +159,25 @@ API docs: `http://127.0.0.1:8001/docs`
 
 ### Frontend Setup
 
+In a second terminal:
+
 ```bash
-cd ../frontend
+cd AI-Invenventory-Management-System/frontend
 
 # 1. Install dependencies
 npm install
 
-# 2. Create .env file
+# 2. Create your .env from the template
+cp .env.example .env        # Windows: copy .env.example .env
 ```
 
-Create `frontend/.env`:
+`frontend/.env` tells the website where the backend is:
 ```env
 VITE_API_URL=http://127.0.0.1:8001
 ```
 
 ```bash
-# 3. Start dev server
+# 3. Start the dev server
 npm run dev
 ```
 
@@ -171,10 +185,54 @@ App: `http://localhost:5173`
 
 ---
 
-## 🔑 Default Login
+### Running it again later
 
-> Create your first admin user via API:
-> `POST /auth/create-user` with `{ "email": "admin@test.com", "password": "123456", "role": "admin" }`
+Once set up, starting the app only takes two commands:
+
+```bash
+# Terminal 1 — backend
+cd backend
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+python -m uvicorn app.main:app --reload --port 8001
+
+# Terminal 2 — frontend
+cd frontend
+npm run dev
+```
+
+Stop either server with `Ctrl + C`.
+
+---
+
+## 🔑 First Login
+
+There is no built-in default account. With the backend running, create your first admin user:
+
+**Windows (PowerShell)**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8001/auth/create-user -ContentType "application/json" -Body '{"email":"you@example.com","password":"choose-a-password","role":"admin"}'
+```
+
+**macOS / Linux**
+```bash
+curl -X POST http://127.0.0.1:8001/auth/create-user \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"choose-a-password","role":"admin"}'
+```
+
+You can also do this from the API docs at `http://127.0.0.1:8001/docs`. Then log in at `http://localhost:5173`. Roles: `admin`, `manager`, `staff`, `viewer`.
+
+---
+
+## 🧰 Troubleshooting
+
+| Problem | Fix |
+|---------|-----|
+| `did not find executable at ...python.exe` | The `venv` folder came from another computer. Delete it and create a fresh one (Backend Setup, step 2). |
+| Website loads but login fails / no data | Check `VITE_API_URL` in `frontend/.env` points to your backend, and the backend terminal is running. Restart `npm run dev` after changing `.env`. |
+| `Port 8001` or `5173` already in use | Another copy is still running. Close it, or use it. |
+| Forecast shows "Forecast model failed" with `DLL load failed ... Application Control policy` | Windows Smart App Control / company policy is blocking `statsmodels`. The rest of the app works; ARIMA forecasts need that policy relaxed. Products with fewer than 4 sales points still use the Moving Average forecast. |
+| Forgot-password OTP email doesn't arrive | Set `SENDER_EMAIL` and `SENDER_PASSWORD` (Gmail App Password) in `backend/.env`. |
 
 ---
 
@@ -208,4 +266,8 @@ npm run build
 
 ---
 
+## 👨‍💻 Author
 
+**Aditya Sharma**  
+🔗 [LinkedIn](https://www.linkedin.com/in/adityasharma200118/)  
+🐙 [GitHub](https://github.com/adityasharma18)

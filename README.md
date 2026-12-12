@@ -15,6 +15,16 @@
 🔗 **Frontend:** [https://your-app.vercel.app](https://your-app.vercel.app)  
 🔗 **Backend API:** [https://your-backend.render.com/docs](https://your-backend.render.com/docs)
 
+### 👤 Guest Login
+
+Try the live demo with this read-only account:
+
+| Email | Password | Role |
+|-------|----------|------|
+| `Welcome_guest@outlook.in` | `123456` | Viewer (view only) |
+
+> This account exists on the live demo only. If you run the project locally, create your own account. See [First Login](#-first-login).
+
 ---
 
 ## ✨ Features

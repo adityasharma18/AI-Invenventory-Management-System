@@ -223,16 +223,7 @@ npm run build
 | GET | `/notifications/` | Get alerts |
 | GET | `/ai/ask?question=` | AI assistant |
 
----
 
-## 👨‍💻 Author
-
-**Amit Sharma**  
-📧 sharmaamit55174@gmail.com  
-🔗 [LinkedIn](https://linkedin.com/in/your-profile)  
-🐙 [GitHub](https://github.com/your-username)
-
----
 
 ## 📄 License
 

@@ -12,8 +12,10 @@
 
 ## 🌐 Live Demo
 
-🔗 **Frontend:** [https://your-app.vercel.app](https://your-app.vercel.app)  
-🔗 **Backend API:** [https://your-backend.render.com/docs](https://your-backend.render.com/docs)
+🔗 **Frontend:** [https://frontend-lac-ten-4hwsmurefq.vercel.app](https://frontend-lac-ten-4hwsmurefq.vercel.app)  
+🔗 **Backend API:** [https://ai-inventory-system-745q.onrender.com/docs](https://ai-inventory-system-745q.onrender.com/docs)
+
+> The backend runs on Render's free plan, so the first request after a quiet period can take up to a minute while the server wakes up.
 
 ### 👤 Guest Login
 

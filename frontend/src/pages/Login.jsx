@@ -503,7 +503,9 @@ function RightPanel() {
     try {
       const res = await loginUser({ email, password, remember_me: rememberMe });
 
-      // store JWT token
+      // store JWT token (clear any token left from a previous login first)
+      localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
       const storage = rememberMe ? localStorage : sessionStorage;
       storage.setItem("token", res.data.token);
 

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user, require_roles
 from ..models import Product, StockHistory
 from ..schemas import ProductCreate, ProductResponse
 from datetime import datetime
@@ -8,14 +9,14 @@ from typing import Optional
 import pandas as pd
 import io
 
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/products",
     tags=["Products"]
 )
 
 
 # ── Create product ─────────────────────────────────────────────────────────
-@router.post("/", response_model=ProductResponse)
+@router.post("/", response_model=ProductResponse, dependencies=[Depends(require_roles("admin", "manager"))])
 def create_product(product: ProductCreate, db: Session = Depends(get_db)):
 
     # duplicate SKU check
@@ -80,7 +81,7 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
 
 
 # ── Update product ─────────────────────────────────────────────────────────
-@router.put("/{product_id}", response_model=ProductResponse)
+@router.put("/{product_id}", response_model=ProductResponse, dependencies=[Depends(require_roles("admin", "manager", "staff"))])
 def update_product(product_id: int, product: ProductCreate, db: Session = Depends(get_db)):
 
     db_product = db.query(Product).filter(
@@ -118,7 +119,7 @@ def update_product(product_id: int, product: ProductCreate, db: Session = Depend
 
 
 # ── Soft delete ────────────────────────────────────────────────────────────
-@router.delete("/{product_id}")
+@router.delete("/{product_id}", dependencies=[Depends(require_roles("admin", "manager", "staff"))])
 def delete_product(product_id: int, db: Session = Depends(get_db)):
 
     db_product = db.query(Product).filter(
@@ -137,7 +138,7 @@ def delete_product(product_id: int, db: Session = Depends(get_db)):
 
 
 # ── Bulk upload via CSV ────────────────────────────────────────────────────
-@router.post("/bulk-upload")
+@router.post("/bulk-upload", dependencies=[Depends(require_roles("admin", "manager"))])
 def bulk_upload_products(file: UploadFile = File(...), db: Session = Depends(get_db)):
 
     if not file.filename.endswith(".csv"):

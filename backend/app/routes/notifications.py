@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user
 from ..models import Product, Order
 from datetime import datetime, timedelta
 
-router = APIRouter(prefix="/notifications", tags=["Notifications"])
+router = APIRouter(dependencies=[Depends(get_current_user)], prefix="/notifications", tags=["Notifications"])
 
 
 # ── Get notifications ──────────────────────────────────────────────────────

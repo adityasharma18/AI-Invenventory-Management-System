@@ -2,12 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..database import get_db
+from .auth import get_current_user
 from ..models import Product, Order
 from datetime import datetime, timedelta
 from collections import defaultdict
 import calendar
 import pytz
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/analytics",
     tags=["Analytics"]
 )

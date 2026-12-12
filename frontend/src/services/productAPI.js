@@ -4,6 +4,35 @@ const API = axios.create({
   baseURL: import.meta.env.VITE_API_URL
 });
 
+// ── Send the login token with every request ────────────────────────────────
+const getToken = () => {
+  const direct = sessionStorage.getItem("token") || localStorage.getItem("token");
+  if (direct) return direct;
+  try { return JSON.parse(localStorage.getItem("user") || "{}").token || null; }
+  catch { return null; }
+};
+
+API.interceptors.request.use((config) => {
+  const token = getToken();
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+// ── Expired / invalid login → back to the login page ───────────────────────
+API.interceptors.response.use(
+  (res) => res,
+  (error) => {
+    const isLoginCall = error.config?.url?.includes("/auth/login");
+    if (error.response?.status === 401 && !isLoginCall) {
+      localStorage.removeItem("user");
+      localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      if (window.location.pathname !== "/login") window.location.href = "/login";
+    }
+    return Promise.reject(error);
+  }
+);
+
 // ── Auth ───────────────────────────────────────────────────────────────────
 export const loginUser            = (data)     => API.post("/auth/login",           data);
 export const createUser           = (data)     => API.post("/auth/create-user",     data);

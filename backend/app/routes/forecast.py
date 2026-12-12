@@ -1,12 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user
 from ..models import Product, Order
 from ..ml.forecast_model import demand_forecast
 from collections import defaultdict
 from typing import Optional
 
-router = APIRouter(prefix="/forecast", tags=["Forecast"])
+router = APIRouter(dependencies=[Depends(get_current_user)], prefix="/forecast", tags=["Forecast"])
 
 
 # ── Helper: Cold Start Category Average ────────────────────────────────────

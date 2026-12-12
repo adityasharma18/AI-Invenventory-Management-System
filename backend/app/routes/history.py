@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user
 from ..models import StockHistory, Product
 from ..schemas import StockHistoryResponse
 from typing import Optional
 
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/history",
     tags=["Stock History"]
 )

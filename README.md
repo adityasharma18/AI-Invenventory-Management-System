@@ -218,7 +218,7 @@ Stop either server with `Ctrl + C`.
 
 ## 🔑 First Login
 
-There is no built-in default account. With the backend running, create your first admin user:
+There is no built-in default account. With the backend running and an **empty database**, create your first user. The first account is always made an **admin**, and it's the only one that can be created without logging in:
 
 **Windows (PowerShell)**
 ```powershell
@@ -232,7 +232,20 @@ curl -X POST http://127.0.0.1:8001/auth/create-user \
   -d '{"email":"you@example.com","password":"choose-a-password","role":"admin"}'
 ```
 
-You can also do this from the API docs at `http://127.0.0.1:8001/docs`. Then log in at `http://localhost:5173`. Roles: `admin`, `manager`, `staff`, `viewer`.
+Then log in at `http://localhost:5173`. After that, new accounts can only be created by an admin, from the **Users** page.
+
+### Roles & permissions
+
+Every API request needs a login token, and the backend checks the user's role:
+
+| Role | Can do |
+|------|--------|
+| `viewer` | View dashboard, analytics, forecasts, AI assistant (read-only) |
+| `staff` | Viewer + manage orders, edit/delete inventory |
+| `manager` | Staff + add products, bulk upload, manage suppliers |
+| `admin` | Everything, including creating and managing users |
+
+> Testing the API in `/docs`: log in with `POST /auth/login`, copy the `token`, click **Authorize** 🔒 at the top and paste it.
 
 ---
 

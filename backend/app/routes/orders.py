@@ -1,12 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user, require_roles
 from ..models import Order, Product, StockHistory
 from ..schemas import OrderCreate, OrderResponse
 from datetime import datetime
 from typing import Optional
 
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/orders",
     tags=["Orders"]
 )
@@ -44,7 +45,7 @@ def get_order(order_id: int, db: Session = Depends(get_db)):
 
 
 # ── Create order ───────────────────────────────────────────────────────────
-@router.post("/", response_model=OrderResponse)
+@router.post("/", response_model=OrderResponse, dependencies=[Depends(require_roles("admin", "manager", "staff"))])
 def create_order(data: OrderCreate, db: Session = Depends(get_db)):
 
     product = db.query(Product).filter(
@@ -101,7 +102,7 @@ def create_order(data: OrderCreate, db: Session = Depends(get_db)):
 
 
 # ── Update order status ────────────────────────────────────────────────────
-@router.put("/{order_id}", response_model=OrderResponse)
+@router.put("/{order_id}", response_model=OrderResponse, dependencies=[Depends(require_roles("admin", "manager", "staff"))])
 def update_order(order_id: int, data: dict, db: Session = Depends(get_db)):
 
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -145,7 +146,7 @@ def update_order(order_id: int, data: dict, db: Session = Depends(get_db)):
 
 
 # ── Delete order ───────────────────────────────────────────────────────────
-@router.delete("/{order_id}")
+@router.delete("/{order_id}", dependencies=[Depends(require_roles("admin", "manager", "staff"))])
 def delete_order(order_id: int, db: Session = Depends(get_db)):
 
     order = db.query(Order).filter(Order.id == order_id).first()

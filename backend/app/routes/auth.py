@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from ..database import get_db
@@ -57,6 +58,52 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Token expired. Please log in again.")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token.")
+
+
+# ── Access control ─────────────────────────────────────────────────────────
+ALLOWED_ROLES = {"admin", "manager", "staff", "viewer"}
+
+# auto_error=False so we can return our own 401 message
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _user_from_credentials(creds: HTTPAuthorizationCredentials | None, db: Session) -> User:
+    if creds is None or not creds.credentials:
+        raise HTTPException(status_code=401, detail="Not logged in.")
+
+    payload = decode_token(creds.credentials)
+    try:
+        user_id = int(payload.get("sub", ""))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid token.")
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Account not found or disabled.")
+    return user
+
+
+def get_current_user(
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Any logged-in, active user. Role is read from the database, so role changes apply immediately."""
+    return _user_from_credentials(creds, db)
+
+
+def require_roles(*roles: str):
+    """Dependency factory: allow only users whose role is in `roles`."""
+    allowed = {r.lower() for r in roles}
+
+    def checker(user: User = Depends(get_current_user)) -> User:
+        if (user.role or "").lower() not in allowed:
+            raise HTTPException(status_code=403, detail="You don't have permission to do this.")
+        return user
+
+    return checker
+
+
+require_admin = require_roles("admin")
 
 
 # ── Login ──────────────────────────────────────────────────────────────────
@@ -194,7 +241,22 @@ def reset_password(data: ResetPasswordRequest, db: Session = Depends(get_db)):
 
 # ── Create user ────────────────────────────────────────────────────────────
 @router.post("/create-user", response_model=UserResponse)
-def create_user(data: UserCreate, db: Session = Depends(get_db)):
+def create_user(
+    data: UserCreate,
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    # The very first account can be created without logging in (and is always an admin).
+    # After that, only an admin can create accounts.
+    is_first_user = db.query(User).count() == 0
+    if not is_first_user:
+        current = _user_from_credentials(creds, db)
+        if (current.role or "").lower() != "admin":
+            raise HTTPException(status_code=403, detail="Only an admin can create users.")
+
+    role = "admin" if is_first_user else (data.role or "viewer").lower()
+    if role not in ALLOWED_ROLES:
+        raise HTTPException(status_code=400, detail=f"Role must be one of {sorted(ALLOWED_ROLES)}")
 
     existing = db.query(User).filter(User.email == data.email.strip().lower()).first()
     if existing:
@@ -203,7 +265,7 @@ def create_user(data: UserCreate, db: Session = Depends(get_db)):
     user = User(
         email      = data.email.strip().lower(),
         password   = hash_password(data.password),
-        role       = data.role or "viewer",
+        role       = role,
         is_active  = True,
         created_at = datetime.utcnow(),
     )
@@ -213,13 +275,13 @@ def create_user(data: UserCreate, db: Session = Depends(get_db)):
 
 # ── Get all users ──────────────────────────────────────────────────────────
 @router.get("/users", response_model=list[UserResponse])
-def get_users(db: Session = Depends(get_db)):
+def get_users(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     return db.query(User).filter(User.is_active == True).all()
 
 
 # ── Update user ────────────────────────────────────────────────────────────
 @router.put("/users/{user_id}", response_model=UserResponse)
-def update_user(user_id: int, data: dict, db: Session = Depends(get_db)):
+def update_user(user_id: int, data: dict, db: Session = Depends(get_db), _: User = Depends(require_admin)):
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -227,10 +289,10 @@ def update_user(user_id: int, data: dict, db: Session = Depends(get_db)):
 
     if "email"     in data: user.email     = data["email"].strip().lower()
     if "role"      in data:
-        allowed = {"admin", "manager", "staff", "viewer"}
-        if data["role"] not in allowed:
-            raise HTTPException(status_code=400, detail=f"Role must be one of {allowed}")
-        user.role = data["role"]
+        role = str(data["role"]).lower()
+        if role not in ALLOWED_ROLES:
+            raise HTTPException(status_code=400, detail=f"Role must be one of {sorted(ALLOWED_ROLES)}")
+        user.role = role
     if "password"  in data and data["password"]:
         user.password  = hash_password(data["password"])
     if "is_active" in data:
@@ -242,7 +304,7 @@ def update_user(user_id: int, data: dict, db: Session = Depends(get_db)):
 
 # ── Delete user ────────────────────────────────────────────────────────────
 @router.delete("/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db)):
+def delete_user(user_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:

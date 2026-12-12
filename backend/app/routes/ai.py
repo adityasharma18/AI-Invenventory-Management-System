@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user
 from ..models import Product, Order
 from collections import defaultdict
 
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/ai",
     tags=["AI Assistant"]
 )

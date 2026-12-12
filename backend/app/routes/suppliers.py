@@ -1,12 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from ..database import get_db
+from .auth import get_current_user, require_roles
 from ..models import Supplier, Product
 from ..schemas import SupplierCreate, SupplierResponse
 from datetime import datetime
 from typing import Optional
 
-router = APIRouter(
+router = APIRouter(dependencies=[Depends(get_current_user)],
     prefix="/suppliers",
     tags=["Suppliers"]
 )
@@ -47,7 +48,7 @@ def get_supplier(supplier_id: int, db: Session = Depends(get_db)):
 
 
 # ── Create supplier ────────────────────────────────────────────────────────
-@router.post("/", response_model=SupplierResponse)
+@router.post("/", response_model=SupplierResponse, dependencies=[Depends(require_roles("admin", "manager"))])
 def create_supplier(data: SupplierCreate, db: Session = Depends(get_db)):
 
     # duplicate email check
@@ -74,7 +75,7 @@ def create_supplier(data: SupplierCreate, db: Session = Depends(get_db)):
 
 
 # ── Update supplier ────────────────────────────────────────────────────────
-@router.put("/{supplier_id}", response_model=SupplierResponse)
+@router.put("/{supplier_id}", response_model=SupplierResponse, dependencies=[Depends(require_roles("admin", "manager"))])
 def update_supplier(supplier_id: int, data: SupplierCreate, db: Session = Depends(get_db)):
 
     supplier = db.query(Supplier).filter(
@@ -98,7 +99,7 @@ def update_supplier(supplier_id: int, data: SupplierCreate, db: Session = Depend
 
 
 # ── Soft delete ────────────────────────────────────────────────────────────
-@router.delete("/{supplier_id}")
+@router.delete("/{supplier_id}", dependencies=[Depends(require_roles("admin", "manager"))])
 def delete_supplier(supplier_id: int, db: Session = Depends(get_db)):
 
     supplier = db.query(Supplier).filter(

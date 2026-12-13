@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from ..database import get_db
+from ..database import get_db, SessionLocal
 from .auth import get_current_user, require_roles
 from ..models import Product, Order, SalesHistory
 from ..ml.forecast_model import demand_forecast
@@ -12,11 +12,15 @@ from datetime import date, datetime
 from typing import Optional
 import calendar
 import io
+import logging
+import threading
+import time
 import pandas as pd
 
 router = APIRouter(dependencies=[Depends(get_current_user)], prefix="/forecast", tags=["Forecast"])
 
 MAX_HISTORY_MONTHS = 60       # only the last 5 years feed the model
+log = logging.getLogger("uvicorn.error")
 
 
 # ── Month helpers ──────────────────────────────────────────────────────────
@@ -111,6 +115,60 @@ def _history_payload(series: dict) -> dict:
     }
 
 
+# ── Result cache ───────────────────────────────────────────────────────────
+# Fitting ARIMA is slow on a small server, so a result is reused until the
+# underlying sales data changes (or a new month starts).
+_cache: dict = {}
+_cache_lock = threading.Lock()
+_CACHE_MAX = 500
+
+
+def _data_version(db: Session, product_ids: Optional[list[int]]) -> tuple:
+    oq = db.query(func.count(Order.id), func.coalesce(func.sum(Order.quantity), 0), func.max(Order.updated_at))
+    hq = db.query(func.count(SalesHistory.id), func.coalesce(func.sum(SalesHistory.quantity), 0), func.max(SalesHistory.updated_at))
+    if product_ids is not None:
+        oq = oq.filter(Order.product_id.in_(product_ids))
+        hq = hq.filter(SalesHistory.product_id.in_(product_ids))
+    return (tuple(map(str, oq.one())), tuple(map(str, hq.one())), str(datetime.utcnow().date()))
+
+
+def _cached_forecast(db: Session, product_ids: Optional[list[int]], horizon: int):
+    """(series, model result) for these products, reusing a cached fit when the data hasn't changed."""
+    key     = (tuple(product_ids) if product_ids is not None else "all", horizon)
+    version = _data_version(db, product_ids)
+    hit = _cache.get(key)
+    if hit and hit[0] == version:
+        return hit[1], hit[2]
+
+    with _cache_lock:                      # one fit at a time; others wait for it
+        hit = _cache.get(key)
+        if hit and hit[0] == version:
+            return hit[1], hit[2]
+        series = _monthly_series(db, product_ids)
+        result = _run_model(series, horizon) if series["values"] else None
+        if len(_cache) >= _CACHE_MAX:
+            _cache.clear()
+        _cache[key] = (version, series, result)
+        return series, result
+
+
+def warm_forecast_cache():
+    """Pre-compute the global forecast, then every product's, after startup."""
+    try:
+        db = SessionLocal()
+        try:
+            started = time.time()
+            _cached_forecast(db, None, 3)
+            log.info("forecast cache: global ready in %.1fs", time.time() - started)
+            for (pid,) in db.query(Product.id).filter(Product.is_active == True).all():
+                _cached_forecast(db, [pid], 3)
+            log.info("forecast cache: all products ready in %.1fs", time.time() - started)
+        finally:
+            db.close()
+    except Exception:
+        log.exception("forecast cache warm-up failed")
+
+
 def _run_model(series: dict, horizon: int) -> dict:
     labels = _future_labels(series["next_month"], horizon)
     result = demand_forecast(series["values"], horizon=horizon, labels=labels)
@@ -159,9 +217,9 @@ def get_forecast(
     db:      Session = Depends(get_db),
     horizon: int = Query(3, ge=1, le=12, description="Months to forecast"),
 ):
-    series = _monthly_series(db)
+    series, result = _cached_forecast(db, None, horizon)
 
-    if not series["values"]:
+    if result is None:
         return {
             "model":             "N/A",
             "historical_points": 0,
@@ -173,7 +231,6 @@ def get_forecast(
             "message":           "No sales data yet. Add orders, or upload past sales under 'Sales history' below.",
         }
 
-    result    = _run_model(series, horizon)
     predicted = [f["predicted_demand"] for f in result["forecast"]]
     recommended = int(sum(predicted) / len(predicted) * 1.2) if predicted else 0   # +20% safety buffer
 
@@ -372,10 +429,10 @@ def get_product_forecast(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    series = _monthly_series(db, [product_id])
+    series, result = _cached_forecast(db, [product_id], horizon)
 
     # ── No sales at all: use the category average ──
-    if not series["values"]:
+    if result is None:
         fallback_avg = _get_category_monthly_avg(db, product.category)
         labels = _future_labels(series["next_month"], horizon)
         return {
@@ -392,7 +449,6 @@ def get_product_forecast(
             "months_used":       [],
         }
 
-    result    = _run_model(series, horizon)
     predicted = [f["predicted_demand"] for f in result["forecast"]]
     avg_monthly_demand = sum(predicted) / len(predicted) if predicted else 0
 

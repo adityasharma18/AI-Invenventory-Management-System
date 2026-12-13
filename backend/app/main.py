@@ -1,9 +1,17 @@
+import os
+
+# Small cloud servers (e.g. Render free tier) report the host's CPU count, so
+# numpy/statsmodels start dozens of math threads that fight over a fraction of
+# one CPU and make each forecast ~100x slower. Must run before numpy is imported.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import threading
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .database import init_db
 from .routes import product, forecast, history, orders, suppliers, ai, analytics, notifications, auth
 from dotenv import load_dotenv
-import os
 load_dotenv()  # Load environment variables from .env file
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./inventory.db")  # Default to SQLite if not set
 
@@ -30,6 +38,8 @@ app.add_middleware(
 @app.on_event("startup")
 def startup():
     init_db()
+    # pre-compute the forecasts in the background so the first visitor doesn't wait
+    threading.Thread(target=forecast.warm_forecast_cache, daemon=True).start()
 
 # ── Routers ────────────────────────────────────────────────────────────────
 app.include_router(auth.router)

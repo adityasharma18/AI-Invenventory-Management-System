@@ -53,6 +53,6 @@ app.include_router(analytics.router)
 app.include_router(notifications.router)
 
 # ── Health check ───────────────────────────────────────────────────────────
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])   # HEAD for uptime monitors
 def home():
     return {"status": "ok", "message": "AI Inventory Backend Running"}

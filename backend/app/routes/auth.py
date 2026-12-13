@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from ..database import get_db
 from ..models import User
 from ..schemas import UserCreate, UserResponse
@@ -37,6 +37,11 @@ class ForgotPasswordRequest(BaseModel):
 class VerifyOTPRequest(BaseModel):
     email: str
     otp:   str
+
+class RegisterRequest(BaseModel):
+    # no "role" field on purpose — self sign-up is always a viewer
+    email:    EmailStr
+    password: str
 
 class ResetPasswordRequest(BaseModel):
     reset_token:  str
@@ -258,6 +263,35 @@ def reset_password(data: ResetPasswordRequest, background: BackgroundTasks, db: 
     background.add_task(send_password_changed_email, user.email)
 
     return {"message": "Password reset successful. You can now log in."}
+
+
+# ── Self sign-up (public) ──────────────────────────────────────────────────
+@router.post("/register", response_model=UserResponse, status_code=201)
+def register(data: RegisterRequest, db: Session = Depends(get_db)):
+    """Anyone can create an account, but it is always a read-only viewer.
+    An admin can upgrade the role later from the Users page."""
+
+    email = data.email.strip().lower()
+
+    # the first account must be the admin (via /auth/create-user), otherwise nobody could manage users
+    if db.query(User).count() == 0:
+        raise HTTPException(status_code=403, detail="Sign-up is not open yet. The first account must be created by the administrator.")
+
+    if len(data.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    user = User(
+        email      = email,
+        password   = hash_password(data.password),
+        role       = "viewer",
+        is_active  = True,
+        created_at = datetime.utcnow(),
+    )
+    db.add(user); db.commit(); db.refresh(user)
+    return user
 
 
 # ── Create user ────────────────────────────────────────────────────────────

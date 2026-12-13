@@ -232,7 +232,11 @@ curl -X POST http://127.0.0.1:8001/auth/create-user \
   -d '{"email":"you@example.com","password":"choose-a-password","role":"admin"}'
 ```
 
-Then log in at `http://localhost:5173`. After that, new accounts can only be created by an admin, from the **Users** page.
+Then log in at `http://localhost:5173`.
+
+After that, new accounts can be created in two ways:
+- **Self sign-up:** anyone can click **Create an account** on the login page. Self-registered accounts are always **viewers** (read-only).
+- **By an admin:** from the **Users** page, with any role. An admin can also upgrade a viewer's role there.
 
 ### Roles & permissions
 

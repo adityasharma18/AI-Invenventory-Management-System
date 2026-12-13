@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck,
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, UserPlus,
          BarChart2, Zap, RefreshCw, BellOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { loginUser, forgotPassword, verifyOtp, resetPassword } from "../services/productAPI";
+import { loginUser, registerUser, forgotPassword, verifyOtp, resetPassword } from "../services/productAPI";
 
 const GLOBAL_CSS = `
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
@@ -336,6 +336,7 @@ function ForgotPanel({ onBack }) {
   const [email,       setEmail]       = useState("");
   const [otp,         setOtp]         = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [resetToken,  setResetToken]  = useState("");
   const [loading,     setLoading]     = useState(false);
   const [error,       setError]       = useState("");
   const [success,     setSuccess]     = useState(false);
@@ -359,7 +360,8 @@ function ForgotPanel({ onBack }) {
     e.preventDefault();
     setLoading(true); setError("");
     try {
-      await verifyOtp(email, otp);
+      const res = await verifyOtp(email, otp);
+      setResetToken(res.data.reset_token);
       setStep(3);
     } catch (err) {
       setError(err?.response?.data?.detail || "Invalid OTP.");
@@ -374,7 +376,7 @@ function ForgotPanel({ onBack }) {
     if (newPassword.length < 6) { setError("Password must be at least 6 characters."); return; }
     setLoading(true); setError("");
     try {
-      await resetPassword(email, newPassword);
+      await resetPassword(resetToken, newPassword);
       setSuccess(true);
     } catch (err) {
       setError(err?.response?.data?.detail || "Reset failed.");
@@ -478,6 +480,123 @@ function ForgotPanel({ onBack }) {
   );
 }
 
+/* ── SIGN-UP PANEL (new users → viewer) ── */
+function SignupPanel({ onBack, onSignedIn }) {
+  const [email,        setEmail]        = useState("");
+  const [password,     setPassword]     = useState("");
+  const [confirm,      setConfirm]      = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading,      setLoading]      = useState(false);
+  const [error,        setError]        = useState("");
+
+  const handleSignup = async (e) => {
+    e.preventDefault();
+    if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
+    if (password !== confirm) { setError("Passwords do not match."); return; }
+    setLoading(true); setError("");
+    try {
+      await registerUser({ email, password });
+    } catch (err) {
+      const status = err?.response?.status;
+      const detail = err?.response?.data?.detail;
+      setError(
+        status === 409 ? "An account with this email already exists. Try signing in."
+        : status === 422 ? "Please enter a valid email address."
+        : typeof detail === "string" ? detail
+        : "Couldn't create your account. The server may be waking up — please try again in a minute."
+      );
+      setLoading(false);
+      return;
+    }
+    try {
+      // account created → sign straight in
+      const res = await loginUser({ email, password, remember_me: false });
+      onSignedIn(res.data);
+    } catch {
+      setError("Account created! Please sign in with your new email and password.");
+      setLoading(false);
+    }
+  };
+
+  return (
+    <motion.div className="form-card"
+      initial={{ opacity: 0, y: 28, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -20 }}
+      transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+    >
+      <button onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(148,163,184,0.5)", fontSize: "12px", marginBottom: "20px", padding: 0, display: "flex", alignItems: "center", gap: "4px" }}>
+        ← Back to login
+      </button>
+
+      <div style={{ marginBottom: "24px" }}>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "rgba(14,165,233,0.07)", border: "0.5px solid rgba(14,165,233,0.15)", borderRadius: "99px", padding: "3px 10px", marginBottom: "14px" }}>
+          <UserPlus size={11} color="rgba(14,165,233,0.7)" />
+          <span style={{ fontSize: "10px", color: "rgba(14,165,233,0.7)", letterSpacing: "0.07em" }}>NEW ACCOUNT</span>
+        </div>
+        <h2 style={{ fontSize: "26px", fontWeight: 700, color: "#f1f5f9", letterSpacing: "-0.6px", margin: 0 }}>Create your account</h2>
+        <p style={{ fontSize: "13px", color: "rgba(148,163,184,0.45)", marginTop: "6px" }}>
+          New accounts get <strong style={{ color: "rgba(148,163,184,0.75)" }}>viewer</strong> (read-only) access. An admin can upgrade your role later.
+        </p>
+      </div>
+
+      {error && (
+        <div style={{ background: "rgba(239,68,68,0.08)", border: "0.5px solid rgba(239,68,68,0.2)", color: "#f87171", borderRadius: "10px", padding: "11px 14px", fontSize: "13px", marginBottom: "16px" }}>
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSignup} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div>
+          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Email address</label>
+          <div className="field-wrap">
+            <span className="field-icon"><Mail size={15} /></span>
+            <input type="email" className="field-input" placeholder="you@company.com" autoComplete="email"
+              value={email} onChange={e => { setEmail(e.target.value); setError(""); }} required />
+          </div>
+        </div>
+
+        <div>
+          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Password</label>
+          <div className="field-wrap">
+            <span className="field-icon"><Lock size={15} /></span>
+            <input type={showPassword ? "text" : "password"} className="field-input field-input-pr" placeholder="At least 6 characters" autoComplete="new-password"
+              value={password} onChange={e => { setPassword(e.target.value); setError(""); }} required minLength={6} />
+            <button type="button" onClick={() => setShowPassword(p => !p)}
+              style={{ position: "absolute", right: "13px", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: "rgba(148,163,184,0.4)", display: "flex", padding: 0 }}>
+              {showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Confirm password</label>
+          <div className="field-wrap">
+            <span className="field-icon"><Lock size={15} /></span>
+            <input type={showPassword ? "text" : "password"} className="field-input" placeholder="Repeat your password" autoComplete="new-password"
+              value={confirm} onChange={e => { setConfirm(e.target.value); setError(""); }} required />
+          </div>
+        </div>
+
+        <div style={{ height: "2px" }} />
+
+        <motion.button type="submit" className="btn-submit" disabled={loading}
+          whileHover={!loading ? { scale: 1.015 } : {}}
+          whileTap={!loading ? { scale: 0.975 } : {}}>
+          {loading ? "Creating account..." : <>Create account <ArrowRight size={16} /></>}
+        </motion.button>
+      </form>
+
+      <p style={{ textAlign: "center", fontSize: "12px", color: "rgba(148,163,184,0.5)", marginTop: "20px" }}>
+        Already have an account?{" "}
+        <button type="button" onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(14,165,233,0.8)", fontSize: "12px", padding: 0 }}>
+          Sign in
+        </button>
+      </p>
+    </motion.div>
+  );
+}
+
 /* ── RIGHT PANEL ── */
 function RightPanel() {
   const [email,        setEmail]        = useState("");
@@ -488,8 +607,18 @@ function RightPanel() {
   const [error,        setError]        = useState("");
   const [focused,      setFocused]      = useState(null);
   const [showForgot,   setShowForgot]   = useState(false);
+  const [showSignup,   setShowSignup]   = useState(false);
   const navigate = useNavigate();
   const { login } = useAuth();
+
+  // shared by sign-in and sign-up: store token, save user, go to dashboard
+  const finishLogin = (data, remember) => {
+    localStorage.removeItem("token");
+    sessionStorage.removeItem("token");
+    (remember ? localStorage : sessionStorage).setItem("token", data.token);
+    login(data);
+    navigate("/dashboard");
+  };
 
   // auto-fill if remember_me was set before
   useEffect(() => {
@@ -503,12 +632,6 @@ function RightPanel() {
     try {
       const res = await loginUser({ email, password, remember_me: rememberMe });
 
-      // store JWT token (clear any token left from a previous login first)
-      localStorage.removeItem("token");
-      sessionStorage.removeItem("token");
-      const storage = rememberMe ? localStorage : sessionStorage;
-      storage.setItem("token", res.data.token);
-
       // remember email for 7 days
       if (rememberMe) {
         localStorage.setItem("remembered_email", email);
@@ -516,8 +639,7 @@ function RightPanel() {
         localStorage.removeItem("remembered_email");
       }
 
-      login(res.data);
-      navigate("/dashboard");
+      finishLogin(res.data, rememberMe);
     } catch {
       setError("Invalid email or password. Please try again.");
     } finally {
@@ -540,6 +662,8 @@ function RightPanel() {
       <AnimatePresence mode="wait">
         {showForgot ? (
           <ForgotPanel key="forgot" onBack={() => setShowForgot(false)} />
+        ) : showSignup ? (
+          <SignupPanel key="signup" onBack={() => setShowSignup(false)} onSignedIn={(data) => finishLogin(data, false)} />
         ) : (
           <motion.div
             key="login"
@@ -645,6 +769,15 @@ function RightPanel() {
               </motion.button>
 
             </form>
+
+            {/* Sign-up link */}
+            <p style={{ textAlign: "center", fontSize: "12px", color: "rgba(148,163,184,0.5)", marginTop: "20px", marginBottom: 0 }}>
+              New here?{" "}
+              <button type="button" onClick={() => { setShowSignup(true); setError(""); }}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(14,165,233,0.8)", fontSize: "12px", padding: 0, fontWeight: 600 }}>
+                Create an account
+              </button>
+            </p>
 
             {/* Trust bar */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "20px", marginTop: "28px", paddingTop: "20px", borderTop: "0.5px solid rgba(255,255,255,0.05)" }}>

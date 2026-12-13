@@ -313,22 +313,6 @@ Every API request needs a login token, and the backend checks the user's role:
 
 > Testing the API in `/docs`: log in with `POST /auth/login`, copy the `token`, click **Authorize** 🔒 at the top and paste it.
 
----
-
-## 🧰 Troubleshooting
-
-| Problem | Fix |
-|---------|-----|
-| Live site says *"Waking up the server…"* | Normal on Render's free plan after it's been idle. Wait up to a minute; it retries by itself. |
-| `did not find executable at ...python.exe` | The `venv` folder came from another computer. Delete it and create a fresh one (Backend Setup, step 2). |
-| Website loads but login fails / no data | Check `VITE_API_URL` in `frontend/.env` points to your backend, and the backend terminal is running. Restart `npm run dev` after changing `.env`. |
-| `Port 8001` or `5173` already in use | Another copy is still running. Close it, or use it. |
-| Forecast says *"No sales data yet"* | Add orders, or import past sales. See [Getting Real Forecasts](#-getting-real-forecasts). |
-| Forecast note says *"ARIMA unavailable"* | `statsmodels` couldn't load (e.g. Windows Smart App Control blocking its DLL). Forecasts still work with Exponential Smoothing; allow the DLL or run on another machine for ARIMA. |
-| Sign-up says *"Please complete the CAPTCHA check"* but no CAPTCHA is shown | Only one of the two Turnstile keys is set. Set both, or neither. |
-| Sign-up / reset code email doesn't arrive | Set `SENDER_EMAIL` and `SENDER_PASSWORD` (Gmail App Password). Until then the code is in the backend log. |
-
----
 
 ## 🌍 Deployment
 

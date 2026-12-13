@@ -1,5 +1,5 @@
 import smtplib
-import random
+import secrets
 import os
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -13,8 +13,8 @@ APP_NAME        = os.getenv("APP_NAME",        "AI Inventory System")
 
 
 def generate_otp(length: int = 6) -> str:
-    """Generate a secure 6-digit OTP."""
-    return str(random.randint(100000, 999999))
+    """Generate a cryptographically secure numeric OTP (default 6 digits)."""
+    return "".join(secrets.choice("0123456789") for _ in range(length))
 
 
 def _send(to: str, subject: str, html: str) -> bool:
@@ -26,11 +26,11 @@ def _send(to: str, subject: str, html: str) -> bool:
         msg["To"]      = to
         msg.attach(MIMEText(html, "html"))
 
-        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
-        server.starttls()
-        server.login(SENDER_EMAIL, SENDER_PASSWORD)
-        server.sendmail(SENDER_EMAIL, to, msg.as_string())
-        server.quit()
+        # timeout so a slow/unreachable mail server can't hang the request
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15) as server:
+            server.starttls()
+            server.login(SENDER_EMAIL, SENDER_PASSWORD)
+            server.sendmail(SENDER_EMAIL, to, msg.as_string())
         print(f"[EMAIL] Sent '{subject}' to {to}")
         return True
     except Exception as e:

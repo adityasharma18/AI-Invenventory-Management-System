@@ -1,12 +1,18 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from ..database import get_db
 from ..models import User
 from ..schemas import UserCreate, UserResponse
-from .email_sender import send_otp_email
+from .email_sender import (
+    generate_otp,
+    send_otp_email,
+    send_admin_alert,
+    send_password_changed_email,
+)
 from datetime import datetime, timedelta
+import hmac
 import bcrypt
 import jwt
 import os
@@ -17,8 +23,10 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
 JWT_SECRET         = os.getenv("JWT_SECRET", "change-this-in-production")
 JWT_ALGO           = "HS256"
 OTP_EXPIRE_MINUTES = 10
+OTP_MAX_ATTEMPTS   = 5      # wrong guesses allowed before the OTP is thrown away
+RESET_PURPOSE      = "password_reset"
 
-# in-memory OTP store {email: {otp, expires, user_id}}
+# in-memory OTP store {email: {otp, expires, user_id, attempts}}
 _otp_store: dict = {}
 
 
@@ -144,12 +152,15 @@ def login(data: dict, db: Session = Depends(get_db)):
 @router.post("/verify-token")
 def verify_token(data: dict):
     payload = decode_token(data.get("token", ""))
+    # only login tokens are valid here (reset tokens have no "sub"/"role")
+    if "sub" not in payload or "role" not in payload:
+        raise HTTPException(status_code=401, detail="Invalid token.")
     return {"valid": True, "email": payload["email"], "role": payload["role"]}
 
 
 # ── Forgot password — step 1: send OTP ────────────────────────────────────
 @router.post("/forgot-password")
-def forgot_password(data: ForgotPasswordRequest, db: Session = Depends(get_db)):
+def forgot_password(data: ForgotPasswordRequest, background: BackgroundTasks, db: Session = Depends(get_db)):
 
     email = data.email.strip().lower()
     user  = db.query(User).filter(User.email == email, User.is_active == True).first()
@@ -161,19 +172,20 @@ def forgot_password(data: ForgotPasswordRequest, db: Session = Depends(get_db)):
     # generate OTP and store with expiry
     otp     = generate_otp()
     expires = datetime.utcnow() + timedelta(minutes=OTP_EXPIRE_MINUTES)
-    _otp_store[email] = {"otp": otp, "expires": expires, "user_id": user.id}
+    _otp_store[email] = {"otp": otp, "expires": expires, "user_id": user.id, "attempts": 0}
 
-    # send OTP to user
-    sent = send_otp_email(email, otp)
-    if not sent:
-        # still continue — OTP is in server logs as fallback
-        print(f"[OTP FALLBACK] {email}: {otp}")
+    # send emails in the background so the response is instant
+    def _send_otp():
+        if not send_otp_email(email, otp):
+            # email not configured / failed — OTP is in server logs as fallback
+            print(f"[OTP FALLBACK] {email}: {otp}")
+    background.add_task(_send_otp)
 
     # notify all admins
     timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
     admins    = db.query(User).filter(User.role == "admin", User.is_active == True).all()
     for admin in admins:
-        send_admin_alert(admin.email, email, timestamp)
+        background.add_task(send_admin_alert, admin.email, email, timestamp)
 
     return {"message": "If that email is registered, an OTP has been sent."}
 
@@ -193,12 +205,20 @@ def verify_otp(data: VerifyOTPRequest, db: Session = Depends(get_db)):
         del _otp_store[email]
         raise HTTPException(status_code=400, detail="OTP expired. Request a new one.")
 
-    if record["otp"] != otp:
-        raise HTTPException(status_code=400, detail="Incorrect OTP. Try again.")
+    if not hmac.compare_digest(record["otp"], otp):
+        record["attempts"] = record.get("attempts", 0) + 1
+        left = OTP_MAX_ATTEMPTS - record["attempts"]
+        if left <= 0:
+            del _otp_store[email]
+            raise HTTPException(status_code=400, detail="Too many wrong attempts. Request a new OTP.")
+        raise HTTPException(status_code=400, detail=f"Incorrect OTP. {left} attempt(s) left.")
+
+    # OTP is single-use
+    del _otp_store[email]
 
     # issue a short-lived reset token
     reset_token = jwt.encode(
-        {"user_id": record["user_id"], "email": email,
+        {"user_id": record["user_id"], "email": email, "purpose": RESET_PURPOSE,
          "exp": datetime.utcnow() + timedelta(minutes=15)},
         JWT_SECRET, algorithm=JWT_ALGO
     )
@@ -208,7 +228,7 @@ def verify_otp(data: VerifyOTPRequest, db: Session = Depends(get_db)):
 
 # ── Forgot password — step 3: reset password ──────────────────────────────
 @router.post("/reset-password")
-def reset_password(data: ResetPasswordRequest, db: Session = Depends(get_db)):
+def reset_password(data: ResetPasswordRequest, background: BackgroundTasks, db: Session = Depends(get_db)):
 
     if not data.reset_token or not data.password:
         raise HTTPException(status_code=400, detail="Reset token and new password required")
@@ -223,18 +243,19 @@ def reset_password(data: ResetPasswordRequest, db: Session = Depends(get_db)):
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=400, detail="Invalid reset token.")
 
-    user = db.query(User).filter(User.id == payload["user_id"]).first()
+    # only accept tokens issued by /verify-otp (not login tokens)
+    if payload.get("purpose") != RESET_PURPOSE or "user_id" not in payload:
+        raise HTTPException(status_code=400, detail="Invalid reset token.")
+
+    user = db.query(User).filter(User.id == payload["user_id"], User.is_active == True).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
     user.password = hash_password(data.password)
     db.commit()
 
-    # clean up OTP
-    _otp_store.pop(payload.get("email", ""), None)
-
-    # confirm to user
-    send_password_changed_email(user.email)
+    # confirm to user (background, so the response is instant)
+    background.add_task(send_password_changed_email, user.email)
 
     return {"message": "Password reset successful. You can now log in."}
 

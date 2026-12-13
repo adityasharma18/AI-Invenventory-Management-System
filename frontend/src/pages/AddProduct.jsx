@@ -48,8 +48,9 @@ function AddProduct() {
     try {
       const res = await bulkUpload(file);
       setBulkResult(res.data);
-      if (res.data.errors?.length === 0) {
-        setTimeout(() => navigate("/inventory"), 1500);
+      // go to inventory only when something was added and nothing needs fixing
+      if (res.data.added?.length > 0 && res.data.errors?.length === 0) {
+        setTimeout(() => navigate("/inventory"), 2500);
       }
     } catch (err) {
       setError(err?.response?.data?.detail || "Bulk upload failed.");
@@ -59,7 +60,9 @@ function AddProduct() {
   };
 
   const downloadTemplate = () => {
-    const csv = "name,sku,category,stock,price,cost_price,reorder_point\nSample Product,SKU001,Electronics,100,999,750,10";
+    const csv =
+      "name,sku,category,stock,price,cost_price,reorder_point,reorder_qty,description\n" +
+      "Sample Product,SKU001,Electronics,100,999,750,10,50,\"Short description, commas are fine in quotes\"";
     const a   = document.createElement("a");
     a.href    = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     a.download = "product_template.csv";
@@ -157,7 +160,10 @@ function AddProduct() {
 
           <input id="csv-input" type="file" accept=".csv"
             className="hidden"
-            onChange={e => { setFile(e.target.files[0]); setError(""); setBulkResult(null); }}
+            onChange={e => {
+              setFile(e.target.files[0]); setError(""); setBulkResult(null);
+              e.target.value = ""; // allows re-selecting the same file after editing it
+            }}
           />
 
           <div className="flex gap-3 mb-4">
@@ -175,18 +181,36 @@ function AddProduct() {
           <div className="p-3 rounded-lg bg-muted/40 border border-border">
             <p className="text-xs text-muted-foreground font-medium mb-1">Required columns:</p>
             <code className="text-xs text-foreground">name, sku, stock, price</code>
-            <p className="text-xs text-muted-foreground mt-1">Optional: category, cost_price, reorder_point</p>
+            <p className="text-xs text-muted-foreground mt-1">Optional: category, cost_price, reorder_point, reorder_qty, description</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Common names also work, e.g. <span className="text-foreground">Product Name</span>, <span className="text-foreground">Qty</span>, <span className="text-foreground">MRP</span>, <span className="text-foreground">Cost</span>. Prices like ₹1,299 are fine.
+            </p>
           </div>
 
           {/* Bulk result */}
           {bulkResult && (
             <div className="mt-4 p-3 rounded-lg bg-muted/40 border border-border text-xs space-y-1">
-              <p className="text-green-400 font-medium">{bulkResult.message}</p>
+              <p className={`${bulkResult.added?.length > 0 ? "text-green-400" : "text-yellow-400"} font-medium`}>
+                {bulkResult.message}
+                {bulkResult.added?.length > 0 && bulkResult.errors?.length === 0 && " — opening inventory…"}
+              </p>
+              {Object.keys(bulkResult.columns_renamed || {}).length > 0 && (
+                <p className="text-muted-foreground">
+                  Columns recognised: {Object.entries(bulkResult.columns_renamed).map(([field, col]) => `"${col}" → ${field}`).join(", ")}
+                </p>
+              )}
+              {bulkResult.columns_ignored?.length > 0 && (
+                <p className="text-muted-foreground">Ignored columns: {bulkResult.columns_ignored.join(", ")}</p>
+              )}
               {bulkResult.skipped?.length > 0 && (
-                <p className="text-yellow-400">Skipped (duplicate SKU): {bulkResult.skipped.join(", ")}</p>
+                <p className="text-yellow-400">
+                  Skipped {bulkResult.skipped.length} already in inventory: {bulkResult.skipped.slice(0, 15).join(", ")}
+                  {bulkResult.skipped.length > 15 && ` and ${bulkResult.skipped.length - 15} more`}
+                </p>
               )}
               {bulkResult.errors?.length > 0 && (
-                <div className="text-red-400">
+                <div className="text-red-400 max-h-40 overflow-y-auto">
+                  <p className="font-medium">{bulkResult.errors.length} row(s) need fixing:</p>
                   {bulkResult.errors.map((e, i) => (
                     <p key={i}>Row {e.row}: {e.error}</p>
                   ))}

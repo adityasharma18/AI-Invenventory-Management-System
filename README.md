@@ -343,8 +343,6 @@ Every API request needs a login token, and the backend checks the user's role:
 
 <div align="center">
 
-⭐ If you found this project useful, consider giving it a star!
-
 **[🚀 Try the Live Demo](https://frontend-lac-ten-4hwsmurefq.vercel.app)**
 
 </div>

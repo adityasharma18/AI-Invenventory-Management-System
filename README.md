@@ -148,6 +148,7 @@ date,sku,quantity
 - Uploading a month again replaces it, so re-uploading the same file is safe.
 - Only finished months can be imported; this month's sales are recorded as orders.
 - **6+ months** of history per product switches the forecast to ARIMA.
+- **Demo data:** [`sample_data/sales_history_demo.csv`](sample_data/sales_history_demo.csv) has 24 months of seasonal sales for the 126 sample products. The live demo uses it, so the Forecast page shows seasonal ARIMA out of the box.
 
 ---
 

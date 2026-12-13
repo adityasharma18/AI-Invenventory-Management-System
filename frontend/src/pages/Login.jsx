@@ -4,7 +4,52 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, UserPlus,
          BarChart2, Zap, RefreshCw, BellOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { loginUser, registerUser, forgotPassword, verifyOtp, resetPassword } from "../services/productAPI";
+import { loginUser, registerUser, forgotPassword, verifyOtp, resetPassword, pingServer } from "../services/productAPI";
+
+/* ── Error helpers ── */
+// no response at all (asleep / unreachable / timeout) or a gateway error while the server boots
+const isServerWaking = (err) => !err?.response || [502, 503, 504].includes(err.response.status);
+
+function friendlyError(err, fallback = "Something went wrong. Please try again.") {
+  if (isServerWaking(err)) {
+    return "Can't reach the server right now. It may be waking up — please try again in a few seconds.";
+  }
+  const { status, data } = err.response;
+  const detail = typeof data?.detail === "string" ? data.detail : null;
+  if (status === 429) return "Too many attempts. Please wait a few minutes and try again.";
+  if (status >= 500)  return "Something went wrong on the server. Please try again in a moment.";
+  if (status === 422) return "Please check what you entered — something isn't in the right format.";
+  return detail || fallback;
+}
+
+function loginErrorMessage(err) {
+  if (isServerWaking(err)) return friendlyError(err);
+  const status = err.response.status;
+  if (status === 401) return "Invalid email or password. Please try again.";
+  if (status === 403) return "This account has been disabled. Please contact your admin.";
+  if (status === 400 || status === 422) return "Please enter both your email and password.";
+  return friendlyError(err);
+}
+
+// retry while the server is starting up (Render free tier sleeps), up to maxMs
+async function withWakeRetry(fn, setWaking, maxMs = 75000) {
+  const start = Date.now();
+  const slow  = setTimeout(() => setWaking(true), 4000);  // first request is slow → probably waking
+  try {
+    for (;;) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (!isServerWaking(err) || Date.now() - start > maxMs) throw err;
+        setWaking(true);
+        await new Promise(r => setTimeout(r, 4000));
+      }
+    }
+  } finally {
+    clearTimeout(slow);
+    setWaking(false);
+  }
+}
 
 const GLOBAL_CSS = `
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
@@ -134,6 +179,7 @@ const GLOBAL_CSS = `
   }
 
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 `;
 
 /* ── HEX CANVAS ── */
@@ -349,7 +395,7 @@ function ForgotPanel({ onBack }) {
       await forgotPassword(email);
       setStep(2);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Something went wrong.");
+      setError(friendlyError(err));
     } finally {
       setLoading(false);
     }
@@ -364,7 +410,7 @@ function ForgotPanel({ onBack }) {
       setResetToken(res.data.reset_token);
       setStep(3);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Invalid OTP.");
+      setError(friendlyError(err, "Invalid OTP."));
     } finally {
       setLoading(false);
     }
@@ -379,7 +425,7 @@ function ForgotPanel({ onBack }) {
       await resetPassword(resetToken, newPassword);
       setSuccess(true);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Reset failed.");
+      setError(friendlyError(err, "Reset failed. Please start over."));
     } finally {
       setLoading(false);
     }
@@ -498,12 +544,10 @@ function SignupPanel({ onBack, onSignedIn }) {
       await registerUser({ email, password });
     } catch (err) {
       const status = err?.response?.status;
-      const detail = err?.response?.data?.detail;
       setError(
         status === 409 ? "An account with this email already exists. Try signing in."
         : status === 422 ? "Please enter a valid email address."
-        : typeof detail === "string" ? detail
-        : "Couldn't create your account. The server may be waking up — please try again in a minute."
+        : friendlyError(err, "Couldn't create your account. Please try again.")
       );
       setLoading(false);
       return;
@@ -608,8 +652,21 @@ function RightPanel() {
   const [focused,      setFocused]      = useState(null);
   const [showForgot,   setShowForgot]   = useState(false);
   const [showSignup,   setShowSignup]   = useState(false);
+  const [waking,       setWaking]       = useState(false);      // login request waiting on a sleeping server
+  const [server,       setServer]       = useState("checking"); // checking | waking | ready | offline
   const navigate = useNavigate();
   const { login } = useAuth();
+
+  // wake the backend as soon as the page opens, so it's ready by the time the user submits
+  useEffect(() => {
+    let done = false;
+    const slow = setTimeout(() => { if (!done) setServer("waking"); }, 2500);
+    pingServer()
+      .then(() => setServer("ready"))
+      .catch(err => setServer(err?.response && err.response.status < 500 ? "ready" : "offline"))
+      .finally(() => { done = true; clearTimeout(slow); });
+    return () => { done = true; clearTimeout(slow); };
+  }, []);
 
   // shared by sign-in and sign-up: store token, save user, go to dashboard
   const finishLogin = (data, remember) => {
@@ -630,7 +687,11 @@ function RightPanel() {
     e.preventDefault();
     setLoading(true); setError("");
     try {
-      const res = await loginUser({ email, password, remember_me: rememberMe });
+      const res = await withWakeRetry(
+        () => loginUser({ email, password, remember_me: rememberMe }),
+        setWaking,
+      );
+      setServer("ready");
 
       // remember email for 7 days
       if (rememberMe) {
@@ -640,8 +701,9 @@ function RightPanel() {
       }
 
       finishLogin(res.data, rememberMe);
-    } catch {
-      setError("Invalid email or password. Please try again.");
+    } catch (err) {
+      if (isServerWaking(err)) setServer("offline");
+      setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -681,6 +743,19 @@ function RightPanel() {
               </div>
               <h2 style={{ fontSize: "26px", fontWeight: 700, color: "#f1f5f9", letterSpacing: "-0.6px", margin: 0 }}>Welcome back</h2>
               <p style={{ fontSize: "13px", color: "rgba(148,163,184,0.45)", marginTop: "6px" }}>Sign in to your inventory workspace</p>
+
+              {/* Server status — only shown while it isn't ready */}
+              {(server === "waking" || server === "offline") && (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "12px", fontSize: "12px",
+                  color: server === "waking" ? "rgba(251,191,36,0.85)" : "rgba(248,113,113,0.9)" }}>
+                  <span style={{ width: "7px", height: "7px", borderRadius: "99px", flexShrink: 0,
+                    background: server === "waking" ? "#fbbf24" : "#f87171",
+                    animation: server === "waking" ? "pulse 1.2s ease-in-out infinite" : "none" }} />
+                  {server === "waking"
+                    ? "Waking up the server — this can take up to a minute on first visit…"
+                    : "Can't reach the server. Check your connection, or try again in a moment."}
+                </div>
+              )}
             </div>
 
             {/* Error */}
@@ -761,7 +836,7 @@ function RightPanel() {
                     <svg style={{ animation: "spin 0.8s linear infinite" }} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round">
                       <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
                     </svg>
-                    Authenticating...
+                    {waking ? "Waking up server… (up to a minute)" : "Authenticating..."}
                   </>
                 ) : (
                   <>Sign in to dashboard <ArrowRight size={16} /></>

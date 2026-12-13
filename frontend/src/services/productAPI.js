@@ -33,8 +33,11 @@ API.interceptors.response.use(
   }
 );
 
+// ── Server status (public; also wakes a sleeping free-tier server) ─────────
+export const pingServer           = ()         => API.get("/", { timeout: 90000 });
+
 // ── Auth ───────────────────────────────────────────────────────────────────
-export const loginUser            = (data)     => API.post("/auth/login",           data);
+export const loginUser            = (data)     => API.post("/auth/login",           data, { timeout: 70000 });
 export const registerUser         = (data)     => API.post("/auth/register",        data);  // public sign-up → viewer
 export const createUser           = (data)     => API.post("/auth/create-user",     data);
 export const getUsers             = ()         => API.get("/auth/users");

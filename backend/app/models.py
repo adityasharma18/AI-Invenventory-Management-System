@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Float, DateTime,
+    Column, Integer, String, Float, DateTime, Date,
     ForeignKey, Boolean, Text, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
@@ -132,3 +132,18 @@ class EmailVerification(Base):
     expires_at   = Column(DateTime, nullable=False)
     attempts     = Column(Integer, default=0, nullable=False)
     last_sent_at = Column(DateTime, nullable=False)
+
+# ── Past sales imported for forecasting ───────────────────────────────────
+# One row per product per month. Kept apart from orders so importing history
+# never touches stock levels, revenue or the orders list.
+class SalesHistory(Base):
+
+    __tablename__ = "sales_history"
+    __table_args__ = (UniqueConstraint("product_id", "month", name="uq_sales_history_product_month"),)
+
+    id         = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    month      = Column(Date, nullable=False)          # first day of the month
+    quantity   = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

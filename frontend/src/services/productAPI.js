@@ -86,6 +86,15 @@ export const getInsights     = ()         => API.get("/analytics/insights");
 // ── Forecast ───────────────────────────────────────────────────────────────
 export const getForecast            = ()   => API.get("/forecast");
 export const getProductForecast     = (id) => API.get(`/forecast/${id}`);
+export const getSalesHistorySummary = ()   => API.get("/forecast/sales-history/summary");
+export const clearSalesHistory      = ()   => API.delete("/forecast/sales-history");
+export const uploadSalesHistory     = (file) => {
+  const form = new FormData();
+  form.append("file", file);
+  return API.post("/forecast/sales-history", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+};
 
 // ── Stock History ──────────────────────────────────────────────────────────
 export const getHistory             = (id)     => API.get(`/history/${id}`);

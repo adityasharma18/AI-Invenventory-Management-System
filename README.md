@@ -46,10 +46,12 @@ Try the live demo with this read-only account:
 - Reorder point & reorder quantity per product
 
 ### 📊 AI Demand Forecasting
-- **ARIMA model** with auto order selection
-- Per-product forecast with confidence intervals
-- Days-of-stock-left prediction
-- Fallback to Moving Average for short data series
+- **ARIMA model** with automatic order selection (AIC), trend detection, and seasonal ARIMA once there are 24+ months of data
+- Picks the right model for the amount of history: Moving Average (1–2 months) → Exponential Smoothing (3–5 months) → ARIMA (6+ months)
+- Monthly series built correctly: months with no sales count as 0, the unfinished current month is left out, cancelled orders are ignored, and one-off spikes are capped
+- Real month labels, actual-vs-forecast chart and 95% confidence intervals, overall and per product
+- **Sales history import**: upload past sales (`date, sku, quantity`) so forecasts work from day one, without touching stock or orders
+- Days-of-stock-left and reorder-point prediction; new products fall back to their category average
 
 ### 📈 Analytics Dashboard
 - KPI cards: inventory value, SKUs, orders, out-of-stock count
@@ -246,7 +248,7 @@ Every API request needs a login token, and the backend checks the user's role:
 |------|--------|
 | `viewer` | View dashboard, analytics, forecasts, AI assistant (read-only) |
 | `staff` | Viewer + manage orders, edit/delete inventory |
-| `manager` | Staff + add products, bulk upload, manage suppliers |
+| `manager` | Staff + add products, bulk upload, import sales history, manage suppliers |
 | `admin` | Everything, including creating and managing users |
 
 > Testing the API in `/docs`: log in with `POST /auth/login`, copy the `token`, click **Authorize** 🔒 at the top and paste it.
@@ -260,7 +262,7 @@ Every API request needs a login token, and the backend checks the user's role:
 | `did not find executable at ...python.exe` | The `venv` folder came from another computer. Delete it and create a fresh one (Backend Setup, step 2). |
 | Website loads but login fails / no data | Check `VITE_API_URL` in `frontend/.env` points to your backend, and the backend terminal is running. Restart `npm run dev` after changing `.env`. |
 | `Port 8001` or `5173` already in use | Another copy is still running. Close it, or use it. |
-| Forecast shows "Forecast model failed" with `DLL load failed ... Application Control policy` | Windows Smart App Control / company policy is blocking `statsmodels`. The rest of the app works; ARIMA forecasts need that policy relaxed. Products with fewer than 4 sales points still use the Moving Average forecast. |
+| Forecast shows "Forecast model failed" with `DLL load failed ... Application Control policy` | Windows Smart App Control / company policy is blocking `statsmodels`. The rest of the app works; ARIMA forecasts need that policy relaxed. If ARIMA can't load, forecasts automatically fall back to Exponential Smoothing and the chart says so. |
 | Forgot-password OTP email doesn't arrive | Set `SENDER_EMAIL` and `SENDER_PASSWORD` (Gmail App Password) in `backend/.env`. |
 
 ---

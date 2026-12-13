@@ -1,12 +1,123 @@
 import Layout from "../components/Layout";
-import { useEffect, useState } from "react";
-import { getForecast, getProducts, getProductForecast } from "../services/productAPI";
+import { useEffect, useRef, useState } from "react";
+import {
+  getForecast, getProducts, getProductForecast,
+  getSalesHistorySummary, uploadSalesHistory, clearSalesHistory,
+} from "../services/productAPI";
+import { useAuth } from "../context/AuthContext";
 import {
   LineChart, Line, XAxis, YAxis, Tooltip,
   CartesianGrid, ResponsiveContainer, ReferenceLine, Area, AreaChart
 } from "recharts";
 
+// ── Sales history import (admin / manager) ──────────────────────────────────
+function SalesHistoryCard({ onChanged }) {
+  const [summary,   setSummary]   = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [result,    setResult]    = useState(null);
+  const [error,     setError]     = useState("");
+  const inputRef = useRef(null);
+
+  const loadSummary = () =>
+    getSalesHistorySummary().then(r => setSummary(r.data)).catch(() => {});
+
+  useEffect(() => { loadSummary(); }, []);
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";               // allow picking the same file again
+    if (!file) return;
+    setUploading(true); setError(""); setResult(null);
+    try {
+      const res = await uploadSalesHistory(file);
+      setResult(res.data);
+      loadSummary();
+      onChanged();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleClear = async () => {
+    if (!window.confirm("Delete ALL imported sales history? Orders are not affected.")) return;
+    setError(""); setResult(null);
+    try {
+      await clearSalesHistory();
+      loadSummary();
+      onChanged();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Could not clear sales history.");
+    }
+  };
+
+  const downloadTemplate = () => {
+    const csv = "date,sku,quantity\n2026-01-15,SKU001,12\n2026-02-03,SKU001,9\n2026-02-20,SKU001,6\n";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = "sales_history_template.csv";
+    a.click();
+  };
+
+  return (
+    <div className="bg-card border border-border p-6 rounded-2xl shadow-sm mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+        <div>
+          <h2 className="font-semibold text-foreground">Sales History</h2>
+          <p className="text-xs text-muted-foreground mt-1 max-w-xl leading-relaxed">
+            Upload past sales so the forecast has history to learn from. CSV columns: <b>date</b>, <b>sku</b>, <b>quantity</b>.
+            Daily rows are added up per month, uploading a month again replaces it, and stock levels are not changed.
+            ARIMA is used once a product has 6+ months of history.
+          </p>
+          <p className="text-xs mt-2 text-foreground">
+            {summary?.rows
+              ? `${summary.rows} product-months imported for ${summary.products} product(s), ${summary.first_month} – ${summary.last_month}.`
+              : "No sales history imported yet."}
+          </p>
+        </div>
+        <div className="flex gap-2 shrink-0">
+          <button onClick={downloadTemplate}
+            className="h-9 px-3 rounded-lg border border-border text-sm text-muted-foreground hover:bg-muted transition">
+            Template
+          </button>
+          <button onClick={() => inputRef.current?.click()} disabled={uploading}
+            className="h-9 px-4 rounded-lg bg-indigo-500 hover:bg-indigo-600 disabled:opacity-60 text-white text-sm font-medium transition">
+            {uploading ? "Uploading..." : "Upload CSV"}
+          </button>
+          {summary?.rows > 0 && (
+            <button onClick={handleClear}
+              className="h-9 px-3 rounded-lg border border-red-500/30 text-sm text-red-400 hover:bg-red-500/10 transition">
+              Clear
+            </button>
+          )}
+          <input ref={inputRef} type="file" accept=".csv,text/csv" className="hidden" onChange={handleFile} />
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-4 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">{error}</div>
+      )}
+      {result && (
+        <div className="mt-4 p-3 rounded-lg bg-green-500/10 border border-green-500/20 text-sm">
+          <p className="text-green-400">{result.message}</p>
+          {result.skipped > 0 && (
+            <>
+              <p className="text-yellow-400 mt-2">{result.skipped} row(s) skipped:</p>
+              <ul className="mt-1 max-h-40 overflow-y-auto text-xs text-muted-foreground space-y-0.5">
+                {result.errors.map((e, i) => <li key={i}>{e}</li>)}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Forecast() {
+  const { hasRole } = useAuth();
+  const canImport = hasRole("admin", "manager");
   const [globalForecast, setGlobalForecast] = useState(null);
   const [products,       setProducts]       = useState([]);
   const [selectedId,     setSelectedId]     = useState("");
@@ -43,16 +154,28 @@ function Forecast() {
     }
   };
 
-  // Build chart data from new API format
+  const refreshAfterImport = () => {
+    getForecast().then(r => setGlobalForecast(r.data)).catch(() => {});
+    if (selectedId) fetchProductForecast(selectedId);
+  };
+
+  // Last 12 months of actual sales, then the forecast. The last actual point
+  // is repeated on the forecast line so the two lines join up.
   const buildChartData = (forecast) => {
-    if (!forecast?.forecast) return [];
-    return forecast.forecast.map(f => ({
-      month:       f.month,
-      demand:      f.predicted_demand,
+    if (!forecast?.forecast?.length) return [];
+    const history = (forecast.history || []).slice(-12).map(h => ({ month: h.month, actual: h.actual }));
+    if (history.length) {
+      const last = history[history.length - 1];
+      Object.assign(last, { demand: last.actual, lower: last.actual, upper: last.actual });
+    }
+    const future = forecast.forecast.map(f => ({
+      month:  f.month,
+      demand: f.predicted_demand,
       // Default to demand if bounds are missing (like in Cold Start Fallback)
-      lower:       f.lower_bound ?? f.predicted_demand, 
-      upper:       f.upper_bound ?? f.predicted_demand,
+      lower:  f.lower_bound ?? f.predicted_demand,
+      upper:  f.upper_bound ?? f.predicted_demand,
     }));
+    return [...history, ...future];
   };
 
   const getTrend = (forecast) => {
@@ -60,6 +183,7 @@ function Forecast() {
     if (data.length < 2) return "Stable";
     const first = data[0].predicted_demand;
     const last  = data[data.length - 1].predicted_demand;
+    if (!first) return last > 0 ? "Increasing" : "Stable";
     const diff  = ((last - first) / first) * 100;
     if (diff > 5)  return "Increasing";
     if (diff < -5) return "Decreasing";
@@ -88,7 +212,7 @@ function Forecast() {
           }
           return (
             <p key={p.dataKey} style={{ color: p.color }}>
-              {p.dataKey === "demand" ? "Forecast" : p.dataKey === "upper" ? "Upper" : "Lower"}: {Number(p.value).toFixed(1)}
+              {{ demand: "Forecast", actual: "Actual", upper: "Upper", lower: "Lower" }[p.dataKey]}: {Number(p.value).toFixed(1)}
             </p>
           )
         })}
@@ -103,6 +227,13 @@ function Forecast() {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-blue-500/15 text-blue-400 border border-blue-500/20">
           💡 New Product Fallback
+        </span>
+      );
+    }
+    if (modelString.includes("Exponential Smoothing")) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-teal-500/15 text-teal-400 border border-teal-500/20">
+          📉 Exp. Smoothing
         </span>
       );
     }
@@ -185,21 +316,27 @@ function Forecast() {
                 <XAxis dataKey="month" stroke="#888" tick={{ fontSize: 11 }} />
                 <YAxis stroke="#888" tick={{ fontSize: 11 }} />
                 <Tooltip content={<CustomTooltip />} />
+                <Area type="monotone" dataKey="actual" stroke="#94a3b8" fill="none" strokeWidth={2} dot={{ r: 3 }} />
                 <Area type="monotone" dataKey="upper"  stroke="rgba(99,102,241,0.3)" fill="rgba(99,102,241,0.05)" strokeDasharray="4 3" dot={false} />
                 <Area type="monotone" dataKey="demand" stroke="#6366f1" fill="url(#demandGrad)" strokeWidth={2.5} dot={{ r: 4 }} activeDot={{ r: 6 }} />
                 <Area type="monotone" dataKey="lower"  stroke="rgba(99,102,241,0.3)" fill="rgba(99,102,241,0.05)" strokeDasharray="4 3" dot={false} />
               </AreaChart>
             </ResponsiveContainer>
-            <p className="text-xs text-muted-foreground mt-2 text-center">Shaded area = confidence interval</p>
+            <p className="text-xs text-muted-foreground mt-2 text-center">Grey = actual sales · Purple = forecast · Shaded area = 95% confidence interval</p>
+            {globalForecast?.model_note && (
+              <p className="text-xs text-yellow-400/90 mt-2 text-center">{globalForecast.model_note}</p>
+            )}
           </>
         ) : (
           <div className="py-12 text-center">
             <p className="text-sm text-muted-foreground">
-              {globalForecast?.message || "Not enough order data to generate forecast. Add orders first."}
+              {globalForecast?.message || "Not enough sales data to generate a forecast yet."}
             </p>
           </div>
         )}
       </div>
+
+      {canImport && <SalesHistoryCard onChanged={refreshAfterImport} />}
 
       {/* ── Per-product forecast ── */}
       <div className="bg-card border border-border p-6 rounded-2xl shadow-sm mb-6">
@@ -261,12 +398,16 @@ function Forecast() {
                     {!productForecast?.model?.includes("Category Average") && (
                       <Area type="monotone" dataKey="upper"  stroke="rgba(34,197,94,0.3)" fill="rgba(34,197,94,0.05)" strokeDasharray="4 3" dot={false} />
                     )}
+                    <Area type="monotone" dataKey="actual" stroke="#94a3b8" fill="none" strokeWidth={2} dot={{ r: 3 }} />
                     <Area type="monotone" dataKey="demand" stroke="#22c55e" fill="url(#prodGrad)" strokeWidth={2} dot={{ r: 3 }} />
                     {!productForecast?.model?.includes("Category Average") && (
                       <Area type="monotone" dataKey="lower"  stroke="rgba(34,197,94,0.3)" fill="rgba(34,197,94,0.05)" strokeDasharray="4 3" dot={false} />
                     )}
                   </AreaChart>
                 </ResponsiveContainer>
+                {productForecast.model_note && (
+                  <p className="text-xs text-yellow-400/90 mt-2 text-center">{productForecast.model_note}</p>
+                )}
               </div>
             )}
 
@@ -306,7 +447,7 @@ function Forecast() {
           {[
             { icon: "📈", text: `Global demand is expected to be ${trend.toLowerCase()} in upcoming months.` },
             { icon: "📦", text: `Global recommended stock level: ${globalForecast?.recommended_stock || 0} units (includes 20% safety buffer).` },
-            { icon: "🤖", text: `Global forecast generated using ${globalForecast?.model || "ARIMA"} on ${globalForecast?.historical_points || 0} historical data points.` },
+            { icon: "🤖", text: `Global forecast generated using ${globalForecast?.model || "ARIMA"} on ${globalForecast?.historical_points || 0} month(s) of sales history.` },
             { icon: "⚠️", text: "Select a product above to see individual demand forecast and days-of-stock remaining." },
           ].map((item, i) => (
             <li key={i} className="flex items-start gap-3 p-3 rounded-xl bg-muted/20 border border-border">

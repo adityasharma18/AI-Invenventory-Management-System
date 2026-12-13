@@ -1,46 +1,156 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from ..database import get_db
-from .auth import get_current_user
-from ..models import Product, Order
+from .auth import get_current_user, require_roles
+from ..models import Product, Order, SalesHistory
 from ..ml.forecast_model import demand_forecast
+from .product import _decode_csv, _normalise_header, _number, MAX_UPLOAD_BYTES
 from collections import defaultdict
+from datetime import date, datetime
 from typing import Optional
+import calendar
+import io
+import pandas as pd
 
 router = APIRouter(dependencies=[Depends(get_current_user)], prefix="/forecast", tags=["Forecast"])
 
+MAX_HISTORY_MONTHS = 60       # only the last 5 years feed the model
 
-# ── Helper: Cold Start Category Average ────────────────────────────────────
+
+# ── Month helpers ──────────────────────────────────────────────────────────
+def _month_start(d) -> date:
+    return date(d.year, d.month, 1)
+
+
+def _add_months(d: date, n: int) -> date:
+    m = d.month - 1 + n
+    return date(d.year + m // 12, m % 12 + 1, 1)
+
+
+def _label(d: date) -> str:
+    return d.strftime("%b %Y")            # "Jan 2027"
+
+
+def _future_labels(start: date, horizon: int) -> list[str]:
+    return [_label(_add_months(start, i)) for i in range(horizon)]
+
+
+# ── Build the monthly sales series ─────────────────────────────────────────
+def _monthly_series(db: Session, product_ids: Optional[list[int]] = None) -> dict:
+    """
+    Monthly units sold, oldest first, from orders (cancelled ones excluded)
+    plus imported sales history.
+
+    * Months with no sales are filled in as 0 instead of being skipped.
+    * The current month is left out because it isn't finished yet; if it is
+      the only month with sales, it is projected to a full month instead.
+
+    Returns {"months": [date], "values": [float], "next_month": date, "partial": bool}
+    """
+    totals: dict[date, float] = defaultdict(float)
+
+    oq = db.query(Order.created_at, Order.quantity).filter(
+        or_(Order.status.is_(None), func.lower(Order.status) != "cancelled")
+    )
+    hq = db.query(SalesHistory.month, SalesHistory.quantity)
+    if product_ids is not None:
+        oq = oq.filter(Order.product_id.in_(product_ids))
+        hq = hq.filter(SalesHistory.product_id.in_(product_ids))
+
+    for created_at, qty in oq.all():
+        if created_at is not None and qty:
+            totals[_month_start(created_at)] += qty
+    for month, qty in hq.all():
+        totals[_month_start(month)] += qty or 0
+
+    today      = datetime.utcnow().date()
+    this_month = _month_start(today)
+    totals     = {m: v for m, v in totals.items() if m <= this_month}   # ignore bad future dates
+
+    if not totals:
+        return {"months": [], "values": [], "next_month": this_month, "partial": False}
+
+    first = min(totals)
+    if first < this_month:
+        last  = _add_months(this_month, -1)
+        first = max(first, _add_months(last, -(MAX_HISTORY_MONTHS - 1)))
+        months, m = [], first
+        while m <= last:
+            months.append(m)
+            m = _add_months(m, 1)
+        return {
+            "months":     months,
+            "values":     [totals.get(m, 0.0) for m in months],
+            "next_month": this_month,
+            "partial":    False,
+        }
+
+    # only this month has sales so far -> project it to a full month
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    projected     = totals[this_month] * days_in_month / today.day
+    return {
+        "months":     [this_month],
+        "values":     [round(projected, 2)],
+        "next_month": _add_months(this_month, 1),
+        "partial":    True,
+    }
+
+
+def _history_payload(series: dict) -> dict:
+    history = [
+        {"month": _label(m), "actual": round(v, 2)}
+        for m, v in zip(series["months"], series["values"])
+    ]
+    if series["partial"] and history:
+        history[-1]["month"] += " (so far)"
+    return {
+        "history":     history,
+        "months_used": [m.strftime("%Y-%m") for m in series["months"]],
+    }
+
+
+def _run_model(series: dict, horizon: int) -> dict:
+    labels = _future_labels(series["next_month"], horizon)
+    result = demand_forecast(series["values"], horizon=horizon, labels=labels)
+    if "error" in result:
+        raise HTTPException(status_code=500, detail=result["error"])
+    if series["partial"]:
+        note = "Based on this month's sales so far, projected to a full month."
+        result["model_note"] = f"{note} {result['model_note']}" if result.get("model_note") else note
+    return result
+
+
+def _lead_time(product: Product) -> int:
+    supplier = getattr(product, "supplier", None)
+    return (supplier.lead_time_days if supplier and supplier.lead_time_days else 7)
+
+
+def _stock_metrics(product: Product, avg_monthly_demand: float) -> dict:
+    daily = avg_monthly_demand / 30
+    return {
+        "reorder_point":      int(daily * _lead_time(product) * 1.2),
+        "days_of_stock_left": int(product.stock / daily) if daily > 0 else None,
+    }
+
+
+# ── Cold start: category average ───────────────────────────────────────────
 def _get_category_monthly_avg(db: Session, category: str) -> int:
     """
-    Calculates the average monthly sales per product for a given category.
-    Used as a fallback for new products with 0 data points.
+    Average monthly sales per product in a category, used for products with no
+    sales of their own yet.
     """
-    cat_products = db.query(Product.id).filter(Product.category == category).all()
-    cat_ids = [p.id for p in cat_products]
-
+    cat_ids = [p.id for p in db.query(Product.id).filter(Product.category == category).all()]
     if not cat_ids:
-        return 10  # Default safe baseline if category is completely new
+        return 10   # safe baseline for a brand-new category
 
-    orders = db.query(Order.quantity, Order.created_at).filter(Order.product_id.in_(cat_ids)).all()
-
-    if not orders:
+    series = _monthly_series(db, cat_ids)
+    if not series["values"]:
         return 10
 
-    # Group category sales by month
-    monthly = defaultdict(int)
-    for o in orders:
-        key = o.created_at.strftime("%Y-%m")
-        monthly[key] += o.quantity
-
-    # Total average monthly sales for the whole category
-    avg_cat_monthly = sum(monthly.values()) / len(monthly)
-    
-    # Average monthly sales PER PRODUCT in this category
-    avg_per_product = avg_cat_monthly / len(cat_ids)
-
-    # Return at least 5 units to ensure a safe initial stock
-    return max(5, int(round(avg_per_product)))
+    avg_cat_monthly = sum(series["values"]) / len(series["values"])
+    return max(5, int(round(avg_cat_monthly / len(cat_ids))))
 
 
 # ── Global forecast (all products combined) ────────────────────────────────
@@ -49,42 +159,202 @@ def get_forecast(
     db:      Session = Depends(get_db),
     horizon: int = Query(3, ge=1, le=12, description="Months to forecast"),
 ):
-    orders = db.query(Order).all()
+    series = _monthly_series(db)
 
-    if not orders:
+    if not series["values"]:
         return {
             "model":             "N/A",
             "historical_points": 0,
             "forecast_horizon":  horizon,
             "forecast":          [],
+            "history":           [],
             "recommended_stock": 0,
-            "message":           "No order data available for forecasting",
+            "months_used":       [],
+            "message":           "No sales data yet. Add orders, or upload past sales under 'Sales history' below.",
         }
 
-    # aggregate real monthly sales from orders
-    monthly = defaultdict(int)
-    for order in orders:
-        key = order.created_at.strftime("%Y-%m")
-        monthly[key] += order.quantity
-
-    # sort chronologically and extract sales values
-    sorted_months = sorted(monthly.keys())
-    sales_series  = [monthly[m] for m in sorted_months]
-
-    result = demand_forecast(sales_series, horizon=horizon)
-
-    if "error" in result:
-        raise HTTPException(status_code=500, detail=result["error"])
-
-    # recommended stock = avg forecast * 1.2 safety buffer
-    predicted_values = [f["predicted_demand"] for f in result["forecast"]]
-    recommended      = int(sum(predicted_values) / len(predicted_values) * 1.2) if predicted_values else 0
+    result    = _run_model(series, horizon)
+    predicted = [f["predicted_demand"] for f in result["forecast"]]
+    recommended = int(sum(predicted) / len(predicted) * 1.2) if predicted else 0   # +20% safety buffer
 
     return {
         **result,
+        **_history_payload(series),
         "recommended_stock": recommended,
-        "months_used":       sorted_months,
     }
+
+
+# ── Sales history import ───────────────────────────────────────────────────
+HISTORY_ALIASES: dict[str, list[str]] = {
+    "date":     ["date", "month", "period", "order_date", "sale_date", "sales_date", "sold_on",
+                 "invoice_date", "day", "sales_month"],
+    "sku":      ["sku", "sku_code", "product_code", "item_code", "code", "product_sku"],
+    "quantity": ["quantity", "qty", "units", "units_sold", "quantity_sold", "qty_sold", "sold",
+                 "sales", "sales_qty", "demand"],
+}
+
+# day-first before month-first: 03/04/2026 is 3 April. US-style dates still
+# work when the day is over 12 (e.g. 04/25/2026).
+_DATE_FORMATS = [
+    "%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y",
+    "%Y-%m", "%Y/%m", "%m-%Y", "%m/%Y",
+    "%b %Y", "%B %Y", "%b-%Y", "%B-%Y", "%b-%y", "%b %y",
+    "%d-%b-%Y", "%d %b %Y", "%d-%b-%y", "%d %B %Y", "%d-%B-%Y",
+    "%m/%d/%Y", "%m-%d-%Y",
+]
+
+
+def _parse_month(raw: str) -> date:
+    value = raw.strip()
+    if not value:
+        raise ValueError("date is empty")
+    try:
+        return _month_start(datetime.fromisoformat(value))
+    except ValueError:
+        pass
+    for fmt in _DATE_FORMATS:
+        try:
+            return _month_start(datetime.strptime(value, fmt))
+        except ValueError:
+            continue
+    raise ValueError(f"date '{raw}' not recognised (use YYYY-MM-DD, DD/MM/YYYY or YYYY-MM)")
+
+
+@router.post("/sales-history", dependencies=[Depends(require_roles("admin", "manager"))])
+def upload_sales_history(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """
+    Import past sales from a CSV with columns date, sku, quantity.
+    Daily rows are added up per month. Uploading a month again replaces it,
+    so re-uploading the same file is safe. Stock levels are not changed.
+    """
+    filename = (file.filename or "").lower()
+    if filename.endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="That's an Excel file. In Excel use File → Save As → 'CSV UTF-8', then upload the .csv.")
+
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="File is larger than 5 MB. Split it into smaller files.")
+    if not raw.strip():
+        raise HTTPException(status_code=400, detail="The file is empty.")
+
+    try:
+        df = pd.read_csv(io.StringIO(_decode_csv(raw)), dtype=str, keep_default_na=False)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the CSV. Check that it is comma-separated.")
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="The file has headers but no rows.")
+
+    normalised = {_normalise_header(c): c for c in df.columns}
+    mapping = {}
+    for field, aliases in HISTORY_ALIASES.items():
+        for alias in aliases:
+            if alias in normalised:
+                mapping[field] = normalised[alias]
+                break
+    missing = [f for f in HISTORY_ALIASES if f not in mapping]
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing column(s): {', '.join(missing)}. Required: date, sku, quantity. "
+                   f"Found: {', '.join(map(str, df.columns))}.",
+        )
+
+    products = {
+        p.sku.strip().lower(): p.id
+        for p in db.query(Product.id, Product.sku).filter(Product.is_active == True).all()
+        if p.sku
+    }
+    this_month = _month_start(datetime.utcnow())
+
+    errors: list[str] = []
+    totals: dict[tuple[int, date], int] = defaultdict(int)
+    for i, row in enumerate(df.to_dict("records"), start=2):     # row 1 is the header
+        try:
+            sku = str(row[mapping["sku"]]).strip()
+            if not sku:
+                raise ValueError("sku is empty")
+            product_id = products.get(sku.lower())
+            if product_id is None:
+                raise ValueError(f"no product with SKU '{sku}'")
+            month = _parse_month(str(row[mapping["date"]]))
+            if month >= this_month:
+                raise ValueError(f"{_label(month)} isn't over yet. Only past months can be imported; record current sales as orders")
+            if month.year < 2000:
+                raise ValueError(f"date '{row[mapping['date']]}' is too old")
+            qty = _number(str(row[mapping["quantity"]]).strip(), "quantity", integer=True, required=True)
+            totals[(product_id, month)] += qty
+        except ValueError as e:
+            errors.append(f"Row {i}: {e}")
+
+    added = updated = 0
+    if totals:
+        product_ids = {pid for pid, _ in totals}
+        months      = {m for _, m in totals}
+        existing = {
+            (h.product_id, h.month): h
+            for h in db.query(SalesHistory).filter(
+                SalesHistory.product_id.in_(product_ids), SalesHistory.month.in_(months)
+            ).all()
+        }
+        for (pid, month), qty in totals.items():
+            row = existing.get((pid, month))
+            if row:
+                row.quantity   = qty
+                row.updated_at = datetime.utcnow()
+                updated += 1
+            else:
+                db.add(SalesHistory(product_id=pid, month=month, quantity=qty))
+                added += 1
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Another upload changed the same months at the same time. Please try again.")
+
+    return {
+        "message":         f"Saved {added + updated} product-month total(s) ({added} new, {updated} replaced).",
+        "rows_read":       len(df),
+        "months_added":    added,
+        "months_replaced": updated,
+        "products":        len({pid for pid, _ in totals}),
+        "skipped":         len(errors),
+        "errors":          errors,
+    }
+
+
+@router.get("/sales-history/summary")
+def sales_history_summary(db: Session = Depends(get_db)):
+    rows, products, first, last = db.query(
+        func.count(SalesHistory.id),
+        func.count(func.distinct(SalesHistory.product_id)),
+        func.min(SalesHistory.month),
+        func.max(SalesHistory.month),
+    ).one()
+    return {
+        "rows":        rows,
+        "products":    products,
+        "first_month": _label(first) if first else None,
+        "last_month":  _label(last) if last else None,
+    }
+
+
+@router.delete("/sales-history", dependencies=[Depends(require_roles("admin", "manager"))])
+def clear_sales_history(
+    sku: Optional[str] = Query(None, description="Only clear this product's history"),
+    db:  Session = Depends(get_db),
+):
+    q = db.query(SalesHistory)
+    if sku:
+        product = db.query(Product).filter(func.lower(Product.sku) == sku.strip().lower()).first()
+        if not product:
+            raise HTTPException(status_code=404, detail=f"No product with SKU '{sku}'")
+        q = q.filter(SalesHistory.product_id == product.id)
+    deleted = q.delete(synchronize_session=False)
+    db.commit()
+    return {"message": f"Deleted {deleted} sales-history row(s).", "deleted": deleted}
 
 
 # ── Per-product forecast ───────────────────────────────────────────────────
@@ -102,64 +372,35 @@ def get_product_forecast(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    orders = db.query(Order).filter(Order.product_id == product_id).all()
+    series = _monthly_series(db, [product_id])
 
-    # ── PHASE 1: Zero Data (Cold Start) ──
-    if not orders:
+    # ── No sales at all: use the category average ──
+    if not series["values"]:
         fallback_avg = _get_category_monthly_avg(db, product.category)
-        
-        # Generate a mock forecast array based on category average
-        mock_forecast = [
-            {"month": f"Month +{i}", "predicted_demand": fallback_avg}
-            for i in range(1, horizon + 1)
-        ]
-        
-        # Calculate stock metrics based on fallback
-        lead_time_days = product.supplier.lead_time_days if getattr(product, "supplier", None) else 7
-        reorder_point  = int((fallback_avg / 30) * lead_time_days * 1.2)
-        days_of_stock  = int(product.stock / (fallback_avg / 30)) if fallback_avg > 0 else None
-
+        labels = _future_labels(series["next_month"], horizon)
         return {
-            "product_id":         product_id,
-            "product_name":       product.name,
-            "current_stock":      product.stock,
-            "reorder_point":      reorder_point,
-            "days_of_stock_left": days_of_stock,
-            "model":              "Category Average (Cold Start Fallback)",
-            "historical_points":  0,
-            "forecast_horizon":   horizon,
-            "forecast":           mock_forecast,
-            "message":            f"No order history. Using category '{product.category}' average.",
-            "months_used":        [],
+            "product_id":        product_id,
+            "product_name":      product.name,
+            "current_stock":     product.stock,
+            **_stock_metrics(product, fallback_avg),
+            "model":             "Category Average (Cold Start Fallback)",
+            "historical_points": 0,
+            "forecast_horizon":  horizon,
+            "forecast":          [{"month": l, "predicted_demand": fallback_avg} for l in labels],
+            "history":           [],
+            "message":           f"No order history. Using category '{product.category}' average.",
+            "months_used":       [],
         }
 
-    # ── PHASE 2 & 3: Existing Data (Passed to ML model) ──
-    monthly = defaultdict(int)
-    for order in orders:
-        key = order.created_at.strftime("%Y-%m")
-        monthly[key] += order.quantity
-
-    sorted_months = sorted(monthly.keys())
-    sales_series  = [monthly[m] for m in sorted_months]
-
-    # Model handles Moving Average (1-3 months) or ARIMA (4+ months)
-    result = demand_forecast(sales_series, horizon=horizon)
-
-    if "error" in result:
-        raise HTTPException(status_code=500, detail=result["error"])
-
-    predicted_values   = [f["predicted_demand"] for f in result["forecast"]]
-    avg_monthly_demand = sum(predicted_values) / len(predicted_values) if predicted_values else 0
-    lead_time_days     = getattr(product, "supplier", None).lead_time_days if getattr(product, "supplier", None) else 7
-    reorder_point      = int((avg_monthly_demand / 30) * lead_time_days * 1.2)
-    days_of_stock      = int(product.stock / (avg_monthly_demand / 30)) if avg_monthly_demand > 0 else None
+    result    = _run_model(series, horizon)
+    predicted = [f["predicted_demand"] for f in result["forecast"]]
+    avg_monthly_demand = sum(predicted) / len(predicted) if predicted else 0
 
     return {
-        "product_id":         product_id,
-        "product_name":       product.name,
-        "current_stock":      product.stock,
-        "reorder_point":      reorder_point,
-        "days_of_stock_left": days_of_stock,
+        "product_id":    product_id,
+        "product_name":  product.name,
+        "current_stock": product.stock,
+        **_stock_metrics(product, avg_monthly_demand),
         **result,
-        "months_used":        sorted_months,
+        **_history_payload(series),
     }

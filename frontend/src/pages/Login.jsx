@@ -765,10 +765,7 @@ function RightPanel() {
 
   // shared by sign-in and sign-up: store token, save user, go to dashboard
   const finishLogin = (data, remember) => {
-    localStorage.removeItem("token");
-    sessionStorage.removeItem("token");
-    (remember ? localStorage : sessionStorage).setItem("token", data.token);
-    login(data);
+    login(data, remember);
     navigate("/dashboard");
   };
 

@@ -14,7 +14,7 @@ import Users          from "./pages/Users";
 import ProductDetail  from "./pages/ProductDetail";
 import AIAssistant    from "./pages/AIAssistant";
 import Profile        from "./pages/Profile";
-import ProtectedRoute from "./components/ProtectedRoute";
+import ProtectedRoute, { GuestRoute } from "./components/ProtectedRoute";
 
 function App() {
   return (
@@ -24,7 +24,7 @@ function App() {
 
           {/* ── Public Routes ── */}
           <Route path="/"                element={<Navigate to="/login" replace />} />
-          <Route path="/login"           element={<Login />} />
+          <Route path="/login"           element={<GuestRoute><Login /></GuestRoute>} />
           <Route path="/forgot-password" element={<ForgotPassword />} /> {/* 👈 NAYA ROUTE */}
 
           {/* ── All logged-in users ── */}

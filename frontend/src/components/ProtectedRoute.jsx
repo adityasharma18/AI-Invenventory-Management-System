@@ -15,4 +15,10 @@ function ProtectedRoute({ children, roles = null }) {
   return children;
 }
 
+// Login page etc.: already logged in -> straight to the dashboard
+export function GuestRoute({ children }) {
+  const { user } = useAuth();
+  return user ? <Navigate to="/dashboard" replace /> : children;
+}
+
 export default ProtectedRoute;

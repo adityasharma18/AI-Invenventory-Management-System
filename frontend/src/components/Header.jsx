@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { getNotificationCount, getNotifications } from "../services/productAPI";
 import { Bell, Search, Sun, Moon, User, Menu } from "lucide-react";
 
@@ -12,6 +13,7 @@ const PRIORITY_ICON = { high: "⛔", medium: "⚠️", low: "💡" };
 
 function Header({ open, setOpen }) {
   const navigate = useNavigate();
+  const { user: authUser, logout } = useAuth();
 
   const [dark,          setDark]          = useState(localStorage.getItem("theme") === "dark");
   const [openProfile,   setOpenProfile]   = useState(false);
@@ -23,7 +25,7 @@ function Header({ open, setOpen }) {
   const profileRef = useRef();
   const notifyRef  = useRef();
 
-  const user     = JSON.parse(localStorage.getItem("user") || "{}");
+  const user     = authUser || {};
   const initials = user?.email?.charAt(0).toUpperCase() || "U";
   const username = user?.email?.split("@")[0] || "User";
 
@@ -100,10 +102,8 @@ function Header({ open, setOpen }) {
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem("user");
-    localStorage.removeItem("token");
-    sessionStorage.removeItem("token");
-    navigate("/login");
+    logout();
+    navigate("/login", { replace: true });
   };
 
   return (

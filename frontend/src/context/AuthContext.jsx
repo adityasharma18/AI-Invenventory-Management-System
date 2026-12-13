@@ -1,33 +1,25 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState } from "react";
+import { readSession, saveSession, clearSession } from "../services/session";
 
 export const AuthContext = createContext();
 
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
+  // read the saved login synchronously so a page reload doesn't briefly look
+  // logged-out (which made ProtectedRoute bounce to /login)
+  const [user, setUser] = useState(readSession);
 
-  useEffect(() => {
-    const stored = localStorage.getItem("user");
-    if (stored) {
-      try { setUser(JSON.parse(stored)); }
-      catch { localStorage.removeItem("user"); }
-    }
-  }, []);
-
-  const login = (data) => {
-    localStorage.setItem("user", JSON.stringify(data));
-    setUser(data);
+  const login = (data, remember = false) => {
+    saveSession(data, remember);
+    setUser(readSession() || data);
   };
 
   const logout = () => {
-    localStorage.removeItem("user");
-    localStorage.removeItem("token");
-    sessionStorage.removeItem("token");
+    clearSession();
     setUser(null);
   };
 
-  // role helper — Sidebar aur ProtectedRoute mein use kar sakte ho
   const hasRole = (...roles) =>
     roles.map(r => r.toLowerCase()).includes((user?.role || "").toLowerCase());
 

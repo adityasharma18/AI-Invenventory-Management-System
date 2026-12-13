@@ -1,5 +1,6 @@
 import Layout from "../components/Layout";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 
 const ROLE_STYLE = {
   admin:   "bg-red-500/10    text-red-400    border-red-500/20",
@@ -17,17 +18,16 @@ const ROLE_DESC = {
 
 function Profile() {
   const navigate = useNavigate();
-  const user     = JSON.parse(localStorage.getItem("user") || "{}");
+  const { user: authUser, logout } = useAuth();
+  const user     = authUser || {};
 
   const initials  = user?.email?.charAt(0).toUpperCase() || "U";
   const username  = user?.email?.split("@")[0] || "User";
   const role      = (user?.role || "viewer").toLowerCase();
 
   const handleLogout = () => {
-    localStorage.removeItem("user");
-    localStorage.removeItem("token");
-    sessionStorage.removeItem("token");
-    navigate("/login");
+    logout();
+    navigate("/login", { replace: true });
   };
 
   return (

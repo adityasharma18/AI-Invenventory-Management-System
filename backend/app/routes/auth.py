@@ -1,17 +1,21 @@
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
+from typing import Optional
 from ..database import get_db
-from ..models import User
+from ..models import User, EmailVerification
 from ..schemas import UserCreate, UserResponse
 from .email_sender import (
     generate_otp,
     send_otp_email,
     send_admin_alert,
     send_password_changed_email,
+    send_verification_email,
 )
+from .captcha import verify_captcha, captcha_enabled
 from datetime import datetime, timedelta
+import hashlib
 import hmac
 import bcrypt
 import jwt
@@ -25,6 +29,11 @@ JWT_ALGO           = "HS256"
 OTP_EXPIRE_MINUTES = 10
 OTP_MAX_ATTEMPTS   = 5      # wrong guesses allowed before the OTP is thrown away
 RESET_PURPOSE      = "password_reset"
+
+VERIFY_EXPIRE_MINUTES   = 15
+VERIFY_MAX_ATTEMPTS     = 5
+VERIFY_RESEND_SECONDS   = 60     # minimum gap between code emails
+UNVERIFIED_TTL_HOURS    = 24     # unverified sign-ups older than this are removed
 
 # in-memory OTP store {email: {otp, expires, user_id, attempts}}
 _otp_store: dict = {}
@@ -40,8 +49,17 @@ class VerifyOTPRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     # no "role" field on purpose — self sign-up is always a viewer
+    email:         EmailStr
+    password:      str
+    captcha_token: Optional[str] = None
+
+class VerifyEmailRequest(BaseModel):
     email:    EmailStr
-    password: str
+    code:     str
+    password: str   # must match the sign-up password, so whoever owns the inbox keeps the password they chose
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
 
 class ResetPasswordRequest(BaseModel):
     reset_token:  str
@@ -91,7 +109,7 @@ def _user_from_credentials(creds: HTTPAuthorizationCredentials | None, db: Sessi
         raise HTTPException(status_code=401, detail="Invalid token.")
 
     user = db.query(User).filter(User.id == user_id).first()
-    if not user or not user.is_active:
+    if not user or not user.is_active or not user.email_verified:
         raise HTTPException(status_code=401, detail="Account not found or disabled.")
     return user
 
@@ -138,14 +156,19 @@ def login(data: dict, db: Session = Depends(get_db)):
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is disabled")
 
+    # checked after the password, so this doesn't reveal which emails are registered
+    if not user.email_verified:
+        raise HTTPException(status_code=403, detail="EMAIL_NOT_VERIFIED")
+
+    return _login_response(user, remember_me, db)
+
+
+def _login_response(user: User, remember_me: bool, db: Session) -> dict:
     user.last_login = datetime.utcnow()
     db.commit()
-
-    token = create_token(user, remember_me)
-
     return {
         "message":    "Login successful",
-        "token":      token,
+        "token":      create_token(user, remember_me),
         "expires_in": "7 days" if remember_me else "24 hours",
         "id":         user.id,
         "email":      user.email,
@@ -265,11 +288,72 @@ def reset_password(data: ResetPasswordRequest, background: BackgroundTasks, db: 
     return {"message": "Password reset successful. You can now log in."}
 
 
+# ── Email verification helpers ─────────────────────────────────────────────
+def _hash_code(code: str) -> str:
+    # keyed hash, so a leaked database doesn't reveal pending codes
+    return hmac.new(JWT_SECRET.encode(), code.encode(), hashlib.sha256).hexdigest()
+
+
+def _client_ip(request: Request) -> Optional[str]:
+    # behind Render's proxy the real client is the first X-Forwarded-For entry
+    fwd = request.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() or (request.client.host if request.client else None)
+
+
+def _remove_stale_signups(db: Session) -> None:
+    cutoff = datetime.utcnow() - timedelta(hours=UNVERIFIED_TTL_HOURS)
+    stale = db.query(User).filter(User.email_verified == False, User.created_at < cutoff).all()  # noqa: E712
+    for u in stale:
+        db.query(EmailVerification).filter(EmailVerification.user_id == u.id).delete()
+        db.delete(u)
+    if stale:
+        db.commit()
+
+
+def _issue_code(user: User, db: Session, background: BackgroundTasks) -> None:
+    """Create (or replace) the user's code and email it in the background."""
+    code = generate_otp()
+    now  = datetime.utcnow()
+    rec  = db.query(EmailVerification).filter(EmailVerification.user_id == user.id).first()
+    if rec is None:
+        rec = EmailVerification(user_id=user.id)
+        db.add(rec)
+    rec.code_hash    = _hash_code(code)
+    rec.expires_at   = now + timedelta(minutes=VERIFY_EXPIRE_MINUTES)
+    rec.attempts     = 0
+    rec.last_sent_at = now
+    db.commit()
+
+    email = user.email
+    def _send():
+        if not send_verification_email(email, code):
+            # email not configured / failed — code is in server logs as fallback
+            print(f"[VERIFY CODE FALLBACK] {email}: {code}")
+    background.add_task(_send)
+
+
+def _resend_wait(rec: Optional[EmailVerification]) -> int:
+    """Seconds left before another code may be sent (0 = can send now)."""
+    if rec is None:
+        return 0
+    elapsed = (datetime.utcnow() - rec.last_sent_at).total_seconds()
+    return max(0, int(VERIFY_RESEND_SECONDS - elapsed))
+
+
+# ── Public config for the sign-up form ─────────────────────────────────────
+@router.get("/signup-config")
+def signup_config():
+    return {"captcha_enabled": captcha_enabled(), "verification_minutes": VERIFY_EXPIRE_MINUTES}
+
+
 # ── Self sign-up (public) ──────────────────────────────────────────────────
-@router.post("/register", response_model=UserResponse, status_code=201)
-def register(data: RegisterRequest, db: Session = Depends(get_db)):
-    """Anyone can create an account, but it is always a read-only viewer.
+@router.post("/register", status_code=201)
+def register(data: RegisterRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Anyone can create an account, but it is always a read-only viewer and must
+    confirm its email with a 6-digit code before it can log in.
     An admin can upgrade the role later from the Users page."""
+
+    verify_captcha(data.captcha_token, _client_ip(request))
 
     email = data.email.strip().lower()
 
@@ -280,18 +364,97 @@ def register(data: RegisterRequest, db: Session = Depends(get_db)):
     if len(data.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
 
-    if db.query(User).filter(User.email == email).first():
+    _remove_stale_signups(db)
+
+    user = db.query(User).filter(User.email == email).first()
+    if user and user.email_verified:
         raise HTTPException(status_code=409, detail="Email already registered")
 
-    user = User(
-        email      = email,
-        password   = hash_password(data.password),
-        role       = "viewer",
-        is_active  = True,
-        created_at = datetime.utcnow(),
-    )
-    db.add(user); db.commit(); db.refresh(user)
-    return user
+    if user:
+        # an earlier, unverified sign-up for this address: whoever proves they own the
+        # inbox wins, so update the password and send a fresh code
+        user.password = hash_password(data.password)
+        db.commit()
+    else:
+        user = User(
+            email          = email,
+            password       = hash_password(data.password),
+            role           = "viewer",
+            is_active      = True,
+            email_verified = False,
+            created_at     = datetime.utcnow(),
+        )
+        db.add(user); db.commit(); db.refresh(user)
+
+    rec = db.query(EmailVerification).filter(EmailVerification.user_id == user.id).first()
+    if _resend_wait(rec) == 0:
+        _issue_code(user, db, background)
+
+    return {
+        "message": f"We sent a 6-digit code to {email}. Enter it to finish creating your account.",
+        "email": email,
+        "verification_required": True,
+        "expires_in_minutes": VERIFY_EXPIRE_MINUTES,
+    }
+
+
+# ── Confirm email with the code → logs the user in ─────────────────────────
+@router.post("/verify-email")
+def verify_email(data: VerifyEmailRequest, db: Session = Depends(get_db)):
+
+    email = data.email.strip().lower()
+    code  = data.code.strip()
+    invalid = HTTPException(status_code=400, detail="Invalid or expired code. Request a new one.")
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise invalid
+    if user.email_verified:
+        raise HTTPException(status_code=400, detail="This email is already verified. Please sign in.")
+
+    rec = db.query(EmailVerification).filter(EmailVerification.user_id == user.id).first()
+    if not rec or datetime.utcnow() > rec.expires_at or rec.attempts >= VERIFY_MAX_ATTEMPTS:
+        raise invalid
+
+    if not hmac.compare_digest(rec.code_hash, _hash_code(code)):
+        rec.attempts += 1
+        db.commit()
+        left = VERIFY_MAX_ATTEMPTS - rec.attempts
+        if left <= 0:
+            raise HTTPException(status_code=400, detail="Too many wrong attempts. Request a new code.")
+        raise HTTPException(status_code=400, detail=f"Incorrect code. {left} attempt(s) left.")
+
+    # someone may have re-registered this unverified email with a different password
+    # after you did; never verify an account whose password isn't yours
+    if not verify_password(data.password, user.password):
+        rec.attempts += 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="This sign-up was changed after you started it. Please sign up again with your password.")
+
+    user.email_verified = True
+    db.delete(rec)
+    db.commit()
+    return _login_response(user, False, db)
+
+
+# ── Send a new code ────────────────────────────────────────────────────────
+@router.post("/resend-verification")
+def resend_verification(data: ResendVerificationRequest, background: BackgroundTasks, db: Session = Depends(get_db)):
+
+    email = data.email.strip().lower()
+    generic = {"message": "If that account is waiting for verification, a new code has been sent."}
+
+    user = db.query(User).filter(User.email == email, User.email_verified == False).first()  # noqa: E712
+    if not user:
+        return generic
+
+    rec  = db.query(EmailVerification).filter(EmailVerification.user_id == user.id).first()
+    wait = _resend_wait(rec)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"Please wait {wait} seconds before requesting another code.")
+
+    _issue_code(user, db, background)
+    return generic
 
 
 # ── Create user ────────────────────────────────────────────────────────────
@@ -318,11 +481,12 @@ def create_user(
         raise HTTPException(status_code=409, detail="Email already registered")
 
     user = User(
-        email      = data.email.strip().lower(),
-        password   = hash_password(data.password),
-        role       = role,
-        is_active  = True,
-        created_at = datetime.utcnow(),
+        email          = data.email.strip().lower(),
+        password       = hash_password(data.password),
+        role           = role,
+        is_active      = True,
+        email_verified = True,    # created by an admin, who vouches for it
+        created_at     = datetime.utcnow(),
     )
     db.add(user); db.commit(); db.refresh(user)
     return user

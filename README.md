@@ -235,7 +235,7 @@ curl -X POST http://127.0.0.1:8001/auth/create-user \
 Then log in at `http://localhost:5173`.
 
 After that, new accounts can be created in two ways:
-- **Self sign-up:** anyone can click **Create an account** on the login page. Self-registered accounts are always **viewers** (read-only).
+- **Self sign-up:** anyone can click **Create an account** on the login page. Self-registered accounts are always **viewers** (read-only), and must confirm their email with a 6-digit code before they can sign in. This needs `SENDER_EMAIL` / `SENDER_PASSWORD` set. Until then the code is only printed in the backend log (`[VERIFY CODE FALLBACK]`). An optional [Cloudflare Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) CAPTCHA is turned on by setting `TURNSTILE_SECRET_KEY` (backend) and `VITE_TURNSTILE_SITE_KEY` (frontend).
 - **By an admin:** from the **Users** page, with any role. An admin can also upgrade a viewer's role there.
 
 ### Roles & permissions

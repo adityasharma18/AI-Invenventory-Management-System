@@ -90,3 +90,23 @@ def send_password_changed_email(receiver_email: str) -> bool:
     </body></html>
     """
     return _send(receiver_email, f"Password Changed — {APP_NAME}", html)
+
+def send_verification_email(receiver_email: str, code: str) -> bool:
+    """Send the 6-digit code that confirms a new account's email address."""
+    html = f"""
+    <html><body style="font-family:Arial,sans-serif;background:#f8fafc;padding:40px 20px;">
+      <div style="max-width:480px;margin:0 auto;background:white;border-radius:12px;padding:36px;border:1px solid #e2e8f0;">
+        <h2 style="color:#0ea5e9;margin:0 0 4px;">✉️ {APP_NAME}</h2>
+        <p style="color:#64748b;font-size:13px;margin:0 0 24px;">Confirm your email address</p>
+        <p style="color:#334155;">Welcome! Enter this code to finish creating your account:</p>
+        <div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:10px;padding:20px;text-align:center;margin:20px 0;">
+          <div style="font-size:36px;font-weight:700;letter-spacing:10px;color:#0f172a;font-family:monospace;">{code}</div>
+          <p style="color:#94a3b8;font-size:12px;margin:8px 0 0;">Expires in <strong>15 minutes</strong></p>
+        </div>
+        <p style="color:#64748b;font-size:13px;">If you didn't sign up, you can ignore this email — no account will be created.</p>
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;">
+        <p style="color:#94a3b8;font-size:11px;margin:0;">Automated message from {APP_NAME}. Do not reply.</p>
+      </div>
+    </body></html>
+    """
+    return _send(receiver_email, f"Your verification code — {APP_NAME}", html)

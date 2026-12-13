@@ -76,3 +76,28 @@ def init_db():
     """
     from . import models          # noqa: F401 — ensures models are registered
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns()
+
+
+def _add_missing_columns():
+    """
+    Tiny, idempotent migration for columns added after a table already existed
+    (create_all only creates missing *tables*, not missing columns).
+    """
+    from sqlalchemy import inspect, text
+
+    additions = {
+        # table: [(column, SQL definition)]
+        # existing users count as verified; only new self sign-ups start unverified
+        "users": [("email_verified", "BOOLEAN NOT NULL DEFAULT TRUE")],
+    }
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in additions.items():
+            if not insp.has_table(table):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in columns:
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))

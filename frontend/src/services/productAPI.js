@@ -38,7 +38,9 @@ export const pingServer           = ()         => API.get("/", { timeout: 90000 
 
 // ── Auth ───────────────────────────────────────────────────────────────────
 export const loginUser            = (data)     => API.post("/auth/login",           data, { timeout: 70000 });
-export const registerUser         = (data)     => API.post("/auth/register",        data);  // public sign-up → viewer
+export const registerUser         = (data)     => API.post("/auth/register",        data);  // public sign-up → viewer, needs email code
+export const verifyEmail          = (email, code, password) => API.post("/auth/verify-email", { email, code, password });
+export const resendVerification   = (email)    => API.post("/auth/resend-verification", { email });
 export const createUser           = (data)     => API.post("/auth/create-user",     data);
 export const getUsers             = ()         => API.get("/auth/users");
 export const updateUser           = (id, data) => API.put(`/auth/users/${id}`,      data);

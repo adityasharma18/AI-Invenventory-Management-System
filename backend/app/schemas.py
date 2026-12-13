@@ -20,6 +20,7 @@ class ProductCreate(BaseModel):
 class ProductResponse(ProductCreate):
     id:         int
     is_active:  bool
+    email_verified: bool = True
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -60,6 +61,7 @@ class SupplierCreate(BaseModel):
 class SupplierResponse(SupplierCreate):
     id:         int
     is_active:  bool
+    email_verified: bool = True
     created_at: Optional[datetime] = None
 
     class Config:
@@ -95,6 +97,7 @@ class UserResponse(BaseModel):
     email:      str
     role:       str
     is_active:  bool
+    email_verified: bool = True
     created_at: Optional[datetime] = None
     last_login: Optional[datetime] = None
 

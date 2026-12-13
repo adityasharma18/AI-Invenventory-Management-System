@@ -114,5 +114,21 @@ class User(Base):
     role          = Column(String, default="viewer")
     is_active     = Column(Boolean, default=True)
 
+    # False only for self sign-ups that haven't entered their email code yet
+    email_verified = Column(Boolean, default=True, nullable=False)
+
     created_at    = Column(DateTime, default=datetime.utcnow)
     last_login    = Column(DateTime, nullable=True)
+
+
+# ── Email verification codes (self sign-up) ────────────────────────────────
+class EmailVerification(Base):
+
+    __tablename__ = "email_verifications"
+
+    id           = Column(Integer, primary_key=True)
+    user_id      = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    code_hash    = Column(String, nullable=False)     # never store the code itself
+    expires_at   = Column(DateTime, nullable=False)
+    attempts     = Column(Integer, default=0, nullable=False)
+    last_sent_at = Column(DateTime, nullable=False)

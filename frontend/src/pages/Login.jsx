@@ -1,10 +1,14 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, UserPlus,
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, UserPlus, MailCheck,
          BarChart2, Zap, RefreshCw, BellOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { loginUser, registerUser, forgotPassword, verifyOtp, resetPassword, pingServer } from "../services/productAPI";
+import { loginUser, registerUser, verifyEmail, resendVerification,
+         forgotPassword, verifyOtp, resetPassword, pingServer } from "../services/productAPI";
+import Turnstile from "../components/Turnstile";
+
+const turnstileEnabled = Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
 
 /* ── Error helpers ── */
 // no response at all (asleep / unreachable / timeout) or a gateway error while the server boots
@@ -22,10 +26,13 @@ function friendlyError(err, fallback = "Something went wrong. Please try again."
   return detail || fallback;
 }
 
+const isUnverified = (err) => err?.response?.status === 403 && err.response.data?.detail === "EMAIL_NOT_VERIFIED";
+
 function loginErrorMessage(err) {
   if (isServerWaking(err)) return friendlyError(err);
   const status = err.response.status;
   if (status === 401) return "Invalid email or password. Please try again.";
+  if (status === 403 && isUnverified(err)) return "Please verify your email before signing in.";
   if (status === 403) return "This account has been disabled. Please contact your admin.";
   if (status === 400 || status === 422) return "Please enter both your email and password.";
   return friendlyError(err);
@@ -526,22 +533,49 @@ function ForgotPanel({ onBack }) {
   );
 }
 
-/* ── SIGN-UP PANEL (new users → viewer) ── */
-function SignupPanel({ onBack, onSignedIn }) {
-  const [email,        setEmail]        = useState("");
-  const [password,     setPassword]     = useState("");
+/* ── SIGN-UP PANEL (new users → viewer, confirmed by email code) ── */
+const labelStyle = { fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" };
+const linkBtn    = { background: "none", border: "none", cursor: "pointer", color: "rgba(14,165,233,0.8)", fontSize: "12px", padding: 0 };
+
+function SignupPanel({ onBack, onSignedIn, initialEmail = "", initialPassword = "", startAtCode = false }) {
+  const [step,         setStep]         = useState(startAtCode ? "code" : "form");  // form | code
+  const [email,        setEmail]        = useState(initialEmail);
+  const [password,     setPassword]     = useState(initialPassword);
   const [confirm,      setConfirm]      = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [code,         setCode]         = useState("");
+  const [captcha,      setCaptcha]      = useState("");
+  const [captchaKey,   setCaptchaKey]   = useState(0);   // bump → fresh widget (tokens are single-use)
+  const [cooldown,     setCooldown]     = useState(0);   // seconds until "Resend code" is allowed
   const [loading,      setLoading]      = useState(false);
   const [error,        setError]        = useState("");
+  const [info,         setInfo]         = useState("");
+
+  // resend countdown
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  // arrived from login with an unverified account → send a fresh code straight away
+  useEffect(() => {
+    if (startAtCode && initialEmail) handleResend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSignup = async (e) => {
     e.preventDefault();
     if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
     if (password !== confirm) { setError("Passwords do not match."); return; }
-    setLoading(true); setError("");
+    if (turnstileEnabled && !captcha) { setError("Please complete the CAPTCHA check."); return; }
+    setLoading(true); setError(""); setInfo("");
     try {
-      await registerUser({ email, password });
+      const res = await registerUser({ email, password, captcha_token: captcha || null });
+      setEmail(res.data.email || email);
+      setInfo(`We sent a 6-digit code to ${res.data.email || email}. It expires in ${res.data.expires_in_minutes || 15} minutes.`);
+      setCooldown(60);
+      setStep("code");
     } catch (err) {
       const status = err?.response?.status;
       setError(
@@ -549,18 +583,39 @@ function SignupPanel({ onBack, onSignedIn }) {
         : status === 422 ? "Please enter a valid email address."
         : friendlyError(err, "Couldn't create your account. Please try again.")
       );
-      setLoading(false);
-      return;
-    }
-    try {
-      // account created → sign straight in
-      const res = await loginUser({ email, password, remember_me: false });
-      onSignedIn(res.data);
-    } catch {
-      setError("Account created! Please sign in with your new email and password.");
+      setCaptchaKey(k => k + 1);   // the used token can't be reused
+    } finally {
       setLoading(false);
     }
   };
+
+  const handleVerify = async (e) => {
+    e.preventDefault();
+    if (code.length !== 6) { setError("Enter the 6-digit code from your email."); return; }
+    setLoading(true); setError("");
+    try {
+      const res = await verifyEmail(email, code, password);
+      onSignedIn(res.data);   // verified → logged in
+    } catch (err) {
+      setError(friendlyError(err, "That code didn't work. Please try again."));
+      setLoading(false);
+    }
+  };
+
+  async function handleResend() {
+    if (cooldown > 0) return;
+    setError(""); setInfo("");
+    try {
+      await resendVerification(email);
+      setInfo(`A new code was sent to ${email}. Check your inbox and spam folder.`);
+      setCode("");
+      setCooldown(60);
+    } catch (err) {
+      const m = /wait (\d+) seconds/.exec(err?.response?.data?.detail || "");
+      if (m) { setCooldown(Number(m[1])); setInfo(`A code was sent recently to ${email}. Check your inbox and spam folder.`); }
+      else setError(friendlyError(err, "Couldn't send a new code. Please try again."));
+    }
+  }
 
   return (
     <motion.div className="form-card"
@@ -573,69 +628,107 @@ function SignupPanel({ onBack, onSignedIn }) {
         ← Back to login
       </button>
 
+      {/* Step indicator */}
+      <div style={{ display: "flex", gap: "6px", marginBottom: "24px" }}>
+        {["form", "code"].map((s, i) => (
+          <div key={s} style={{ flex: 1, height: "3px", borderRadius: "99px", background: i <= (step === "code" ? 1 : 0) ? "linear-gradient(135deg,#0ea5e9,#6366f1)" : "rgba(255,255,255,0.1)", transition: "background 0.3s" }} />
+        ))}
+      </div>
+
       <div style={{ marginBottom: "24px" }}>
         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", background: "rgba(14,165,233,0.07)", border: "0.5px solid rgba(14,165,233,0.15)", borderRadius: "99px", padding: "3px 10px", marginBottom: "14px" }}>
-          <UserPlus size={11} color="rgba(14,165,233,0.7)" />
-          <span style={{ fontSize: "10px", color: "rgba(14,165,233,0.7)", letterSpacing: "0.07em" }}>NEW ACCOUNT</span>
+          {step === "form" ? <UserPlus size={11} color="rgba(14,165,233,0.7)" /> : <MailCheck size={11} color="rgba(14,165,233,0.7)" />}
+          <span style={{ fontSize: "10px", color: "rgba(14,165,233,0.7)", letterSpacing: "0.07em" }}>{step === "form" ? "NEW ACCOUNT" : "VERIFY EMAIL"}</span>
         </div>
-        <h2 style={{ fontSize: "26px", fontWeight: 700, color: "#f1f5f9", letterSpacing: "-0.6px", margin: 0 }}>Create your account</h2>
+        <h2 style={{ fontSize: "26px", fontWeight: 700, color: "#f1f5f9", letterSpacing: "-0.6px", margin: 0 }}>
+          {step === "form" ? "Create your account" : "Check your email"}
+        </h2>
         <p style={{ fontSize: "13px", color: "rgba(148,163,184,0.45)", marginTop: "6px" }}>
-          New accounts get <strong style={{ color: "rgba(148,163,184,0.75)" }}>viewer</strong> (read-only) access. An admin can upgrade your role later.
+          {step === "form"
+            ? <>New accounts get <strong style={{ color: "rgba(148,163,184,0.75)" }}>viewer</strong> (read-only) access. We'll email you a code to confirm it's really you.</>
+            : <>Enter the 6-digit code we sent to <strong style={{ color: "rgba(148,163,184,0.85)" }}>{email}</strong>.</>}
         </p>
       </div>
 
+      {info && !error && (
+        <div style={{ background: "rgba(14,165,233,0.07)", border: "0.5px solid rgba(14,165,233,0.2)", color: "rgba(125,211,252,0.95)", borderRadius: "10px", padding: "11px 14px", fontSize: "13px", marginBottom: "16px" }}>
+          {info}
+        </div>
+      )}
       {error && (
         <div style={{ background: "rgba(239,68,68,0.08)", border: "0.5px solid rgba(239,68,68,0.2)", color: "#f87171", borderRadius: "10px", padding: "11px 14px", fontSize: "13px", marginBottom: "16px" }}>
           {error}
         </div>
       )}
 
-      <form onSubmit={handleSignup} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-        <div>
-          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Email address</label>
-          <div className="field-wrap">
-            <span className="field-icon"><Mail size={15} /></span>
-            <input type="email" className="field-input" placeholder="you@company.com" autoComplete="email"
-              value={email} onChange={e => { setEmail(e.target.value); setError(""); }} required />
+      {step === "form" ? (
+        <form onSubmit={handleSignup} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <div>
+            <label style={labelStyle}>Email address</label>
+            <div className="field-wrap">
+              <span className="field-icon"><Mail size={15} /></span>
+              <input type="email" className="field-input" placeholder="you@company.com" autoComplete="email"
+                value={email} onChange={e => { setEmail(e.target.value); setError(""); }} required />
+            </div>
           </div>
-        </div>
 
-        <div>
-          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Password</label>
-          <div className="field-wrap">
-            <span className="field-icon"><Lock size={15} /></span>
-            <input type={showPassword ? "text" : "password"} className="field-input field-input-pr" placeholder="At least 6 characters" autoComplete="new-password"
-              value={password} onChange={e => { setPassword(e.target.value); setError(""); }} required minLength={6} />
-            <button type="button" onClick={() => setShowPassword(p => !p)}
-              style={{ position: "absolute", right: "13px", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: "rgba(148,163,184,0.4)", display: "flex", padding: 0 }}>
-              {showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}
+          <div>
+            <label style={labelStyle}>Password</label>
+            <div className="field-wrap">
+              <span className="field-icon"><Lock size={15} /></span>
+              <input type={showPassword ? "text" : "password"} className="field-input field-input-pr" placeholder="At least 6 characters" autoComplete="new-password"
+                value={password} onChange={e => { setPassword(e.target.value); setError(""); }} required minLength={6} />
+              <button type="button" onClick={() => setShowPassword(p => !p)}
+                style={{ position: "absolute", right: "13px", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: "rgba(148,163,184,0.4)", display: "flex", padding: 0 }}>
+                {showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label style={labelStyle}>Confirm password</label>
+            <div className="field-wrap">
+              <span className="field-icon"><Lock size={15} /></span>
+              <input type={showPassword ? "text" : "password"} className="field-input" placeholder="Repeat your password" autoComplete="new-password"
+                value={confirm} onChange={e => { setConfirm(e.target.value); setError(""); }} required />
+            </div>
+          </div>
+
+          <Turnstile resetKey={captchaKey} onToken={setCaptcha}
+            onLoadError={() => setError("The CAPTCHA couldn't load. Check your connection or disable ad-blockers, then reload the page.")} />
+
+          <motion.button type="submit" className="btn-submit" disabled={loading || (turnstileEnabled && !captcha)}
+            whileHover={!loading ? { scale: 1.015 } : {}}
+            whileTap={!loading ? { scale: 0.975 } : {}}>
+            {loading ? "Creating account..." : <>Create account <ArrowRight size={16} /></>}
+          </motion.button>
+        </form>
+      ) : (
+        <form onSubmit={handleVerify} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <input className="field-input" placeholder="000000" maxLength={6} inputMode="numeric" autoComplete="one-time-code" autoFocus
+            value={code} onChange={e => { setCode(e.target.value.replace(/\D/g, "")); setError(""); }} required
+            style={{ textAlign: "center", fontSize: "22px", letterSpacing: "10px", fontFamily: "monospace", paddingLeft: "14px" }}
+          />
+          <motion.button type="submit" className="btn-submit" disabled={loading || code.length !== 6}
+            whileHover={!loading ? { scale: 1.015 } : {}}
+            whileTap={!loading ? { scale: 0.975 } : {}}>
+            {loading ? "Verifying..." : <>Verify &amp; continue <ArrowRight size={16} /></>}
+          </motion.button>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px" }}>
+            <button type="button" onClick={handleResend} disabled={cooldown > 0}
+              style={{ ...linkBtn, opacity: cooldown > 0 ? 0.45 : 1, cursor: cooldown > 0 ? "default" : "pointer" }}>
+              {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend code"}
+            </button>
+            <button type="button" onClick={() => { setStep("form"); setError(""); setInfo(""); setCode(""); setCaptchaKey(k => k + 1); }} style={linkBtn}>
+              Use a different email
             </button>
           </div>
-        </div>
-
-        <div>
-          <label style={{ fontSize: "10px", color: "rgba(148,163,184,0.45)", letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: "7px", display: "block" }}>Confirm password</label>
-          <div className="field-wrap">
-            <span className="field-icon"><Lock size={15} /></span>
-            <input type={showPassword ? "text" : "password"} className="field-input" placeholder="Repeat your password" autoComplete="new-password"
-              value={confirm} onChange={e => { setConfirm(e.target.value); setError(""); }} required />
-          </div>
-        </div>
-
-        <div style={{ height: "2px" }} />
-
-        <motion.button type="submit" className="btn-submit" disabled={loading}
-          whileHover={!loading ? { scale: 1.015 } : {}}
-          whileTap={!loading ? { scale: 0.975 } : {}}>
-          {loading ? "Creating account..." : <>Create account <ArrowRight size={16} /></>}
-        </motion.button>
-      </form>
+        </form>
+      )}
 
       <p style={{ textAlign: "center", fontSize: "12px", color: "rgba(148,163,184,0.5)", marginTop: "20px" }}>
         Already have an account?{" "}
-        <button type="button" onClick={onBack} style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(14,165,233,0.8)", fontSize: "12px", padding: 0 }}>
-          Sign in
-        </button>
+        <button type="button" onClick={onBack} style={linkBtn}>Sign in</button>
       </p>
     </motion.div>
   );
@@ -652,6 +745,8 @@ function RightPanel() {
   const [focused,      setFocused]      = useState(null);
   const [showForgot,   setShowForgot]   = useState(false);
   const [showSignup,   setShowSignup]   = useState(false);
+  const [needsVerify,  setNeedsVerify]  = useState(false);      // login refused: email not verified yet
+  const [verifyFor,    setVerifyFor]    = useState(null);       // email to verify when opened from login
   const [waking,       setWaking]       = useState(false);      // login request waiting on a sleeping server
   const [server,       setServer]       = useState("checking"); // checking | waking | ready | offline
   const navigate = useNavigate();
@@ -685,7 +780,7 @@ function RightPanel() {
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setNeedsVerify(false);
     try {
       const res = await withWakeRetry(
         () => loginUser({ email, password, remember_me: rememberMe }),
@@ -703,6 +798,7 @@ function RightPanel() {
       finishLogin(res.data, rememberMe);
     } catch (err) {
       if (isServerWaking(err)) setServer("offline");
+      setNeedsVerify(isUnverified(err));
       setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
@@ -725,7 +821,10 @@ function RightPanel() {
         {showForgot ? (
           <ForgotPanel key="forgot" onBack={() => setShowForgot(false)} />
         ) : showSignup ? (
-          <SignupPanel key="signup" onBack={() => setShowSignup(false)} onSignedIn={(data) => finishLogin(data, false)} />
+          <SignupPanel key={verifyFor ? `verify-${verifyFor}` : "signup"}
+            initialEmail={verifyFor || ""} initialPassword={verifyFor ? password : ""} startAtCode={Boolean(verifyFor)}
+            onBack={() => { setShowSignup(false); setVerifyFor(null); }}
+            onSignedIn={(data) => finishLogin(data, false)} />
         ) : (
           <motion.div
             key="login"
@@ -764,6 +863,13 @@ function RightPanel() {
                 <motion.div initial={{ opacity: 0, height: 0, marginBottom: 0 }} animate={{ opacity: 1, height: "auto", marginBottom: "20px" }} exit={{ opacity: 0, height: 0, marginBottom: 0 }}
                   style={{ background: "rgba(239,68,68,0.08)", border: "0.5px solid rgba(239,68,68,0.2)", color: "#f87171", borderRadius: "10px", padding: "11px 14px", fontSize: "13px", overflow: "hidden" }}>
                   {error}
+                  {needsVerify && (
+                    <button type="button"
+                      onClick={() => { setVerifyFor(email.trim().toLowerCase()); setShowSignup(true); setError(""); setNeedsVerify(false); }}
+                      style={{ display: "block", marginTop: "8px", background: "none", border: "none", padding: 0, cursor: "pointer", color: "rgba(125,211,252,0.95)", fontSize: "13px", fontWeight: 600 }}>
+                      Verify email now →
+                    </button>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -848,7 +954,7 @@ function RightPanel() {
             {/* Sign-up link */}
             <p style={{ textAlign: "center", fontSize: "12px", color: "rgba(148,163,184,0.5)", marginTop: "20px", marginBottom: 0 }}>
               New here?{" "}
-              <button type="button" onClick={() => { setShowSignup(true); setError(""); }}
+              <button type="button" onClick={() => { setVerifyFor(null); setShowSignup(true); setError(""); setNeedsVerify(false); }}
                 style={{ background: "none", border: "none", cursor: "pointer", color: "rgba(14,165,233,0.8)", fontSize: "12px", padding: 0, fontWeight: 600 }}>
                 Create an account
               </button>
